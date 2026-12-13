@@ -1115,6 +1115,23 @@ fs::path YtCacheDir() { return fs::path(YtDir()) / L"cache"; }
 fs::path YtExe() { return fs::path(YtDir()) / L"yt-dlp.exe"; }
 fs::path DenoExe() { return fs::path(YtDir()) / L"deno.exe"; }
 
+// Va al log del mod y tambien a ownwave_youtube\registro.txt (se empieza de nuevo en cada sesion).
+void YtLog(const std::string& s) {
+    QueueLog(s);
+    static std::mutex m;
+    static bool fresh = true;
+    std::lock_guard lk(m);
+    std::error_code ec;
+    fs::create_directories(YtDir(), ec);
+    std::ofstream f(fs::path(YtDir()) / L"registro.txt", fresh ? std::ios::trunc : std::ios::app);
+    fresh = false;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char ts[32];
+    sprintf_s(ts, "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
+    f << ts << s << "\n";
+}
+
 std::wstring TrimWs(std::wstring v) {
     while (!v.empty() && iswspace(v.back())) v.pop_back();
     while (!v.empty() && iswspace(v.front())) v.erase(v.begin());
@@ -1247,7 +1264,7 @@ int RunHidden(std::wstring cmd, std::string& out, DWORD timeoutMs) {
     PROCESS_INFORMATION pi{};
     const std::wstring dir = YtDir();
     BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, dir.c_str(), &si, &pi);
+                             CREATE_NO_WINDOW | CREATE_SUSPENDED | IDLE_PRIORITY_CLASS, nullptr, dir.c_str(), &si, &pi);
     CloseHandle(wr);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!ok) {
@@ -1317,7 +1334,7 @@ bool DownloadTo(const std::wstring& url, const fs::path& dest, uint64_t minBytes
         f.close();
         if (!f) throw hresult_error(E_FAIL, L"no se pudo escribir el archivo");
     } catch (hresult_error const& e) {
-        QueueLog("no se pudo bajar " + Utf8(url) + ": " + Utf8(std::wstring(e.message())));
+        YtLog("no se pudo bajar " + Utf8(url) + ": " + Utf8(std::wstring(e.message())));
         fs::remove(part, ec);
         return false;
     } catch (...) {
@@ -1325,7 +1342,7 @@ bool DownloadTo(const std::wstring& url, const fs::path& dest, uint64_t minBytes
         return false;
     }
     if (total < minBytes) {
-        QueueLog("no se pudo bajar " + Utf8(url) + ": llego incompleto");
+        YtLog("no se pudo bajar " + Utf8(url) + ": llego incompleto");
         fs::remove(part, ec);
         return false;
     }
@@ -1348,7 +1365,7 @@ bool YtEnsureTools() {
     if (fresh) {
         Help(T("~b~OwnWave~s~: preparando YouTube (solo la primera vez: baja unos 70 MB)...",
                "~b~OwnWave~s~: getting YouTube ready (first time only: about 70 MB download)..."));
-        QueueLog("youtube: bajando yt-dlp y deno a " + Utf8(YtDir()));
+        YtLog("youtube: bajando yt-dlp y deno a " + Utf8(YtDir()));
     }
     if (!fs::exists(yt, ec) && !DownloadTo(L"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", yt, 5000000))
         return false;
@@ -1362,7 +1379,7 @@ bool YtEnsureTools() {
         int rc = RunHidden(L"\"" + std::wstring(sys) + L"\\tar.exe\" -xf deno.zip deno.exe", out, 180000);
         fs::remove(zip, ec);
         if (rc != 0 || !fs::exists(deno, ec)) {
-            QueueLog("youtube: no se pudo descomprimir deno: " + out);
+            YtLog("youtube: no se pudo descomprimir deno: " + out);
             return false;
         }
     }
@@ -1371,11 +1388,11 @@ bool YtEnsureTools() {
         std::string out;
         int rc = RunHidden(L"\"" + yt.wstring() + L"\" -U", out, 180000);
         auto lines = Lines(out);
-        QueueLog("youtube: yt-dlp -U (" + std::to_string(rc) + "): " + (lines.empty() ? std::string() : Utf8(lines.back())));
+        YtLog("youtube: yt-dlp -U (" + std::to_string(rc) + "): " + (lines.empty() ? std::string() : Utf8(lines.back())));
     }
     if (fresh || ec || fs::file_time_type::clock::now() - t > std::chrono::hours(20)) std::ofstream(stamp) << "yt-dlp -U\n";
     if (fresh) {
-        QueueLog("youtube: herramientas listas");
+        YtLog("youtube: herramientas listas");
         Help(T("~b~OwnWave~s~: YouTube listo", "~b~OwnWave~s~: YouTube ready"));
     }
     return true;
@@ -1413,8 +1430,8 @@ bool YtFetchList(const std::wstring& url, std::vector<YtEntry>& out) {
         if (low == L"[private video]" || low == L"[deleted video]") continue;
         out.push_back({p[1], p[2], p[3]});
     }
-    QueueLog("youtube: playlist con " + std::to_string(out.size()) + " temas (" + std::to_string(rc) + ")");
-    if (out.empty()) QueueLog("youtube: no se pudo leer la playlist: " + YtError(txt));
+    YtLog("youtube: playlist con " + std::to_string(out.size()) + " temas (" + std::to_string(rc) + ")");
+    if (out.empty()) YtLog("youtube: no se pudo leer la playlist: " + YtError(txt));
     return !out.empty();
 }
 
@@ -1423,9 +1440,14 @@ int YtDownload(const std::wstring& id) {
     std::error_code ec;
     const fs::path cover = YtCacheDir() / (id + L".jpg");
     if (!fs::exists(cover, ec)) DownloadTo(L"https://i.ytimg.com/vi/" + id + L"/mqdefault.jpg", cover, 1000);
+    // Se baja a cache\bajando y pasa a la cache recien cuando yt-dlp termina: yt-dlp escribe el archivo y despues
+    // lo vuelve a armar, y si el reproductor lo abre en el medio se corta enseguida.
+    const fs::path staging = YtCacheDir() / L"bajando";
+    fs::remove_all(staging, ec);
+    fs::create_directories(staging, ec);
     std::string txt;
     const ULONGLONG t0 = GetTickCount64();
-    int rc = RunHidden(YtCmd() + L" -f \"140/bestaudio[ext=m4a]/bestaudio\" --no-playlist --no-mtime -o \"" + YtCacheDir().wstring() +
+    int rc = RunHidden(YtCmd() + L" -f \"140/bestaudio[ext=m4a]/bestaudio\" --no-playlist --no-mtime -o \"" + staging.wstring() +
                            L"\\%(id)s.%(ext)s\" --print \"after_move:OW\t%(track|)s\t%(artist|)s\" \"https://www.youtube.com/watch?v=" + id + L"\"",
                        txt, 600000);
     for (const auto& l : Lines(txt)) {
@@ -1433,15 +1455,25 @@ int YtDownload(const std::wstring& id) {
         if (p.size() >= 3 && p[0] == L"OW" && !TrimWs(p[1]).empty())
             std::ofstream(YtCacheDir() / (id + L".txt"), std::ios::binary | std::ios::trunc) << Utf8(TrimWs(p[1]) + L"\t" + TrimWs(p[2]));
     }
+    for (auto it = fs::directory_iterator(staging, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const fs::path f = it->path();
+        const std::wstring ext = Lower(f.extension().wstring());
+        if (f.stem().wstring() != id || ext == L".part" || ext == L".ytdl") continue;  // "id.m4a" (no "id.temp.m4a")
+        std::error_code e2;
+        fs::rename(f, YtCacheDir() / f.filename(), e2);
+        if (e2) YtLog("youtube: no se pudo pasar a la cache " + Utf8(f.filename().wstring()) + ": " + e2.message());
+        break;
+    }
+    fs::remove_all(staging, ec);
     if (!YtCached(id).empty()) {
-        QueueLog("youtube: bajado " + Utf8(id) + " en " + std::to_string((GetTickCount64() - t0) / 1000) + " s");
+        YtLog("youtube: bajado " + Utf8(id) + " en " + std::to_string((GetTickCount64() - t0) / 1000) + " s");
         return 0;
     }
     std::string err = YtError(txt), low = err;
     std::transform(low.begin(), low.end(), low.begin(), [](char c) { return static_cast<char>(::tolower(static_cast<unsigned char>(c))); });
-    QueueLog("youtube: no se pudo bajar " + Utf8(id) + " (" + std::to_string(rc) + "): " + err);
+    YtLog("youtube: no se pudo bajar " + Utf8(id) + " (" + std::to_string(rc) + "): " + err);
     for (const char* k : {"private video", "video unavailable", "has been removed", "confirm your age", "not available",
-                          "members-only", "copyright", "terminated"})
+                          "members-only", "premium", "copyright", "terminated", "in your country", "inappropriate"})
         if (low.find(k) != std::string::npos) return 2;
     return 1;
 }
@@ -1508,16 +1540,22 @@ void YtWorker() {
             if (g_yt.tools != 1) {
                 if (GetTickCount64() < retryToolsAt) continue;
                 needTools = true;
-            } else if (g_yt.listReq != g_yt.listDone) {
-                listUrl = g_yt.listUrl;
-                listReq = g_yt.listReq;
             } else {
-                for (const auto& id : g_yt.wantIds)
-                    if (!g_yt.bad.count(id) && YtCached(id).empty()) {
-                        dl = id;
-                        break;
-                    }
-                if (dl.empty()) continue;
+                auto pending = [&](const std::wstring& id) { return !g_yt.bad.count(id) && YtCached(id).empty(); };
+                // Primero el tema que tiene que sonar ya, despues releer la playlist, despues los que siguen.
+                if (!g_yt.wantIds.empty() && pending(g_yt.wantIds[0])) {
+                    dl = g_yt.wantIds[0];
+                } else if (g_yt.listReq != g_yt.listDone) {
+                    listUrl = g_yt.listUrl;
+                    listReq = g_yt.listReq;
+                } else {
+                    for (const auto& id : g_yt.wantIds)
+                        if (pending(id)) {
+                            dl = id;
+                            break;
+                        }
+                    if (dl.empty()) continue;
+                }
             }
         }
         if (needTools) {
@@ -1562,22 +1600,34 @@ public:
         static std::once_flag once;
         std::call_once(once, [] { std::thread(YtWorker).detach(); });
         url_ = YtListUrl(s.playlist);
-        entries_ = YtLoadList(url_);  // la de la vez anterior; se vuelve a leer igual por si cambio
+        entries_ = YtLoadList(url_);  // la de la vez anterior; se vuelve a leer por si cambio
         Arrange(L"");
+        StartOnCached();
+        // La playlist se vuelve a leer como mucho cada 15 minutos (no cada vez que se vuelve a esta radio).
+        static std::map<std::wstring, ULONGLONG> lastRead;
+        const ULONGLONG now = GetTickCount64();
+        const bool reread = entries_.empty() || !lastRead.count(url_) || now - lastRead[url_] > 15 * 60 * 1000;
+        gotList_ = listFailed_ = listWarned_ = false;
         {
             std::lock_guard lk(g_yt.m);
-            g_yt.listUrl = url_;
-            listReq_ = ++g_yt.listReq;
             g_yt.wantIds.clear();
+            if (reread) {
+                g_yt.listUrl = url_;
+                listReq_ = ++g_yt.listReq;
+                lastRead[url_] = now;
+            } else {
+                gotList_ = true;
+            }
         }
         g_yt.cv.notify_all();
-        gotList_ = listFailed_ = listWarned_ = false;
+        YtLog("youtube: radio " + Utf8(s.name) + ", " + std::to_string(entries_.size()) + " temas guardados" +
+              (order_.empty() ? std::string() : ", arranca con " + Utf8(order_[index_].id) + (YtCached(order_[index_].id).empty() ? " (hay que bajarlo)" : " (ya bajado)")));
         player_ = MediaPlayer();
         player_.AudioCategory(MediaPlayerAudioCategory::GameMedia);
         player_.CommandManager().IsEnabled(false);
         player_.MediaEnded([this](auto&&, auto&&) { ended_ = true; });
         player_.MediaFailed([this](auto&&, MediaPlayerFailedEventArgs const& e) {
-            QueueLog("youtube: no se pudo reproducir: " + Utf8(std::wstring(e.ErrorMessage())));
+            YtLog("youtube: no se pudo reproducir: " + Utf8(std::wstring(e.ErrorMessage())));
             failed_ = true;
             ended_ = true;
         });
@@ -1620,7 +1670,10 @@ public:
             }
             tools = g_yt.tools;
         }
-        if (newList) Arrange(!loaded_.empty() ? loaded_ : order_.empty() ? L"" : order_[index_].id);
+        if (newList) {
+            if (g_shuffle && !order_.empty()) Merge();  // sin volver a mezclar: los que ya se bajaron siguen siendo los proximos
+            else Arrange(!loaded_.empty() ? loaded_ : order_.empty() ? L"" : order_[index_].id);
+        }
         if (order_.empty()) {
             if (want && listFailed_ && !listWarned_) {
                 Help(T("~b~OwnWave~s~: no se pudo leer la playlist de YouTube (tiene que ser publica o no listada)",
@@ -1635,6 +1688,12 @@ public:
         }
         const size_t n = order_.size();
         const bool ended = ended_.exchange(false), failed = failed_.exchange(false);
+        if (ended) {
+            double pos = 0, dur = 0;
+            Progress(pos, dur);
+            YtLog("youtube: termino " + Utf8(loaded_) + (failed ? " (fallo)" : "") + " en " + std::to_string(static_cast<int>(pos)) + " de " +
+                     std::to_string(static_cast<int>(dur)) + " s");
+        }
         bool moved = false;
         if (ended && !failed && g_repeat == 2 && next == 0 && prev == 0 && !loaded_.empty()) {  // repetir el tema
             Load(YtCached(loaded_));
@@ -1679,9 +1738,9 @@ public:
                 }
             }
         }
-        if (want) {  // el que suena y los dos que siguen
+        if (want) {  // el que suena y los tres que siguen
             std::vector<std::wstring> ids;
-            for (size_t k = 0; k < std::min<size_t>(3, n); ++k) ids.push_back(order_[(index_ + k) % n].id);
+            for (size_t k = 0; k < std::min<size_t>(4, n); ++k) ids.push_back(order_[(index_ + k) % n].id);
             std::lock_guard lk(g_yt.m);
             if (g_yt.wantIds != ids) {
                 g_yt.wantIds = std::move(ids);
@@ -1752,10 +1811,49 @@ private:
             player_.Source(MediaSource::CreateFromStorageFile(file));
             return true;
         } catch (hresult_error const& e) {
-            QueueLog("youtube: no se pudo abrir " + Utf8(f.filename().wstring()) + ": " + Utf8(std::wstring(e.message())));
+            YtLog("youtube: no se pudo abrir " + Utf8(f.filename().wstring()) + ": " + Utf8(std::wstring(e.message())));
             ended_ = true;
             failed_ = true;
             return false;
+        }
+    }
+
+    // Playlist releida con aleatorio: se deja el orden que habia, se sacan los temas que ya no estan y los
+    // nuevos se meten en lugares al azar despues del que suena.
+    void Merge() {
+        std::map<std::wstring, const YtEntry*> fresh;
+        for (const auto& e : entries_) fresh[e.id] = &e;
+        const std::wstring cur = order_[index_].id;
+        std::vector<YtEntry> out;
+        size_t at = 0;
+        std::set<std::wstring> have;
+        for (const auto& e : order_) {
+            auto it = fresh.find(e.id);
+            if (it == fresh.end() && e.id != cur) continue;
+            if (e.id == cur) at = out.size();
+            out.push_back(it != fresh.end() ? *it->second : e);
+            have.insert(e.id);
+        }
+        std::mt19937 rng(static_cast<unsigned>(GetTickCount64()));
+        for (const auto& e : entries_) {
+            if (have.count(e.id)) continue;
+            std::uniform_int_distribution<size_t> pos(at + 1, out.size());
+            out.insert(out.begin() + static_cast<std::ptrdiff_t>(pos(rng)), e);
+        }
+        order_ = std::move(out);
+        index_ = at;
+    }
+
+    // Si el primero no esta bajado pero hay otros que si, arranca con uno de esos: suena enseguida.
+    void StartOnCached() {
+        const size_t n = order_.size();
+        if (n == 0 || !YtCached(order_[index_].id).empty()) return;
+        for (size_t k = 1; k < n; ++k) {
+            const size_t i = (index_ + k) % n;
+            if (YtCached(order_[i].id).empty()) continue;
+            if (g_shuffle) std::iter_swap(order_.begin() + static_cast<std::ptrdiff_t>(index_), order_.begin() + static_cast<std::ptrdiff_t>(i));
+            else index_ = i;
+            return;
         }
     }
 
