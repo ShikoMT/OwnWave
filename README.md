@@ -4,7 +4,6 @@
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/ShikoMT/OwnWave?label=descargar&color=c04bd6&style=for-the-badge" alt="Descargar"></a>
-  <img src="https://img.shields.io/badge/GTA%20VI-1.0.2.1-5a50e6?style=for-the-badge" alt="GTA VI 1.0.2.1">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-ec408c?style=for-the-badge" alt="Windows 10 / 11">
 </p>
 
@@ -61,12 +60,6 @@ Todo está en el pad numérico, con **Bloq Num** prendido. Las teclas se pueden 
 - En el Setup, en **Instalar**, debajo del estado dice cómo arrancó el juego la última vez.
 - Si dice que **ScriptHook VI no está activo**, tocá **Reparar**: pasa cuando otro mod reemplazó su archivo.
 - Si sigue sin andar, tocá **Copiar diagnóstico** y pegalo en un [issue](../../issues).
-
-## 📋 Requisitos
-
-- GTA VI 1.0.2.1 en PC (modo historia, sin conexión).
-- Windows 10 u 11.
-- Un teclado con pad numérico (o cambiá las teclas).
 
 ---
 
