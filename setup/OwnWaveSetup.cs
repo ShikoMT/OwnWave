@@ -1,4 +1,4 @@
-// OwnWave Setup: instala OwnWave (mod de radio para GTA VI con ScriptHook VI) y lo configura
+﻿// OwnWave Setup: instala OwnWave (mod de radio para GTA VI con ScriptHook VI) y lo configura
 // antes de entrar al juego: emisora de la rueda, radios con caratula, opciones y teclas.
 // Se compila con el csc de .NET Framework 4 (viene con Windows): ver build.ps1.
 using System;
@@ -15,8 +15,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("OwnWave Setup")]
 [assembly: AssemblyProduct("OwnWave - Custom Radio for GTA VI")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace OwnWave
 {
@@ -1751,6 +1751,7 @@ namespace OwnWave
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < ms) { Application.DoEvents(); System.Threading.Thread.Sleep(5); }
         }
+#if OWTEST  // solo en la version de pruebas (build.ps1 -Test): capturas de pantalla
         void ScreenShot(string dir, string name)
         {
             var b = Bounds;
@@ -1806,6 +1807,8 @@ namespace OwnWave
             Close();
         }
 
+#endif
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (status.Text == L.T("Sin guardar", "Unsaved") &&
@@ -1817,7 +1820,7 @@ namespace OwnWave
 
     static class Program
     {
-        public const string Version = "1.1.1";  // subirla en cada version que se pase (y AssemblyVersion arriba)
+        public const string Version = "1.1.2";  // subirla en cada version que se pase (y AssemblyVersion arriba)
         public static string TestGame;
         public static bool JustUpdated;  // se abrio recien actualizado: instala solo el mod nuevo
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -1829,13 +1832,17 @@ namespace OwnWave
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var a = Environment.GetCommandLineArgs();
+#if OWTEST
             // Prueba interna: OwnWave Setup.exe --test <carpeta falsa con vodka.exe> <carpeta para resultados>
             if (a.Length >= 3 && a[1] == "--loadertest") { LoaderTest(a[2]); return; }
+#endif
             // Actualizacion: el instalador nuevo (bajado a temp) reemplaza al viejo y lo vuelve a abrir.
             if (a.Length >= 4 && a[1] == "--update-from") { int pid; int.TryParse(a[3], out pid); if (Updater.FinishUpdate(a[2], pid)) return; }
             if (a.Length >= 2 && a[1] == "--updated") JustUpdated = true;
+#if OWTEST
             if (a.Length >= 4 && a[1] == "--diag") { File.WriteAllText(a[3], new Install { Dir = a[2] }.DiagnosticText(), Encoding.UTF8); return; }  // prueba interna
             if (a.Length >= 4 && a[1] == "--test") { TestGame = a[2]; L.En = a.Length >= 5 && a[4] == "en"; Install.RadiosOverride = Path.Combine(a[3], "radios"); SelfTest(a[2], a[3]); return; }
+#endif
             string idioma = "";
             try
             {
@@ -1849,6 +1856,7 @@ namespace OwnWave
             Application.Run(new MainForm());
         }
 
+#if OWTEST
         // Prueba de los cargadores: carpeta vacia, otro cargador en xinput1_4.dll (VISE), y ScriptHook VI ya como version.dll.
         static void LoaderTest(string outDir)
         {
@@ -1916,5 +1924,6 @@ namespace OwnWave
             catch (Exception ex) { log.AppendLine("ERROR " + ex); }
             File.WriteAllText(Path.Combine(outDir, "test.txt"), log.ToString(), Encoding.UTF8);
         }
+#endif
     }
 }

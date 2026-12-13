@@ -2041,7 +2041,7 @@ void BuildMenu(shvi::ui::Menu& menu, MenuState& m) {
 }
 
 // Version del mod: la misma que Program.Version del Setup (subirlas juntas).
-constexpr const char* kVersion = "1.1.1";
+constexpr const char* kVersion = "1.1.2";
 
 // "1.10.0" > "1.9.2"; lo que no es numero cuenta como 0.
 int CompareVersions(const std::string& a, const std::string& b) {

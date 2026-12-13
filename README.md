@@ -61,6 +61,14 @@ Todo está en el pad numérico, con **Bloq Num** prendido. Las teclas se pueden 
 - Si dice que **ScriptHook VI no está activo**, tocá **Reparar**: pasa cuando otro mod reemplazó su archivo.
 - Si sigue sin andar, tocá **Copiar diagnóstico** y pegalo en un [issue](../../issues).
 
+## 🛡️ ¿Y si el antivirus lo marca?
+
+Algunos antivirus que trabajan "por parecido" pueden marcar el instalador. Pasa con casi todos los mod loaders: copian un `.dll` cargador a la carpeta del juego (como ScriptHook V o VI), y además el Setup se actualiza solo desde GitHub.
+
+- Windows Defender, Kaspersky, ESET, BitDefender, Avast y Malwarebytes lo dan limpio.
+- El código está completo en este repositorio, y el instalador sale de ahí.
+- Bajalo siempre desde la [página de versiones](../../releases/latest), no de otros sitios.
+
 ---
 
 <details>
