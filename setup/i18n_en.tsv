@@ -1,0 +1,167 @@
+Falta un archivo dentro del instalador: 	A file is missing inside the installer:
+Habia otro xinput1_4.dll: quedo guardado como xinput1_4.dll.antes-de-ownwave.	There was another xinput1_4.dll: it was saved as xinput1_4.dll.antes-de-ownwave.
+Ya tenes otra version de ScriptHook VI.\n\nQueres reemplazarla por la que viene con OwnWave? (Recomendado: si.)	You already have another version of ScriptHook VI.\n\nReplace it with the one included with OwnWave? (Recommended: yes.)
+ScriptHook VI listo.	ScriptHook VI ready.
+OwnWave actualizado.	OwnWave updated.
+OwnWave instalado.	OwnWave installed.
+Se saco la version vieja (radio_custom.asi).	The old version (radio_custom.asi) was removed.
+Se usaron tus ajustes de la version vieja.	Your settings from the old version were kept.
+Carpeta de radios: 	Radios folder:
+OwnWave desinstalado (tus ajustes y radios quedan guardados).	OwnWave uninstalled (your settings and radios are kept).
+Se volvio a poner el xinput1_4.dll que tenias antes.	Your previous xinput1_4.dll was restored.
+ScriptHook VI desactivado.	ScriptHook VI disabled.
+Musica de la PC - 	PC music -
+ tema	 song
+ temas	 songs
+Imagenes (jpg, png)|*.jpg;*.jpeg;*.png;*.bmp	Images (jpg, png)|*.jpg;*.jpeg;*.png;*.bmp
+Nueva radio	New radio
+Editar radio	Edit radio
+Nombre de la radio	Radio name
+De donde sale la musica	Where the music comes from
+Musica de mi PC (mp3, m4a, flac...)	Music on my PC (mp3, m4a, flac...)
+Playlist de Spotify	Spotify playlist
+Playlist de YouTube Music	YouTube Music playlist
+Carpeta con la musica	Music folder
+Buscar...	Browse...
+La musica queda donde esta: no se copia ni se mueve.\nTambien entran los temas de las subcarpetas.	Your music stays where it is: nothing is copied or moved.\nSongs in subfolders are included too.
+Enlace de la playlist	Playlist link
+Se abre en	Opens in
+App de YouTube Music	YouTube Music app
+Caratula	Cover
+Elegir imagen...	Choose image...
+Quitar	Remove
+Aparece en pantalla al elegir la radio. Mejor cuadrada.	Shown on screen when you pick the radio. Square works best.
+Mostrar siempre esta\ncaratula (no la de cada tema)	Always show this cover\n(not each song's artwork)
+Guardar	Save
+Cancelar	Cancel
+En YouTube Music: abri la playlist > Compartir > Copiar enlace. Al subir al auto con esta radio, la playlist se abre sola.	In YouTube Music: open the playlist > Share > Copy link. When you get in a car with this radio, the playlist opens by itself.
+En Spotify: clic derecho en la playlist > Compartir > Copiar enlace. Al subir al auto con esta radio, la playlist se abre sola.	In Spotify: right-click the playlist > Share > Copy link. When you get in a car with this radio, the playlist opens by itself.
+Aparece al elegir la radio. Si no pones ninguna, el mod baja sola la de la playlist.	Shown when you pick the radio. If you don't set one, the mod downloads the playlist's cover.
+Sin caratula\n(clic para elegir)	No cover\n(click to choose)
+Elegi la carpeta con la musica de esta radio	Choose the folder with this radio's music
+Caratula de la radio	Radio cover
+No se pudo abrir esa imagen.	That image could not be opened.
+Ponele un nombre a la radio.	Give the radio a name.
+Esa carpeta de musica no existe.	That music folder does not exist.
+Elegi la carpeta donde esta la musica.	Choose the folder where the music is.
+En esa carpeta no hay musica (mp3, m4a, aac, wav, flac o wma).\nSin musica, la radio no aparece en el juego.	There is no music in that folder (mp3, m4a, aac, wav, flac or wma).\nWithout music, the radio won't show up in the game.
+Ese enlace no parece de YouTube Music. Guardarlo igual?	That link doesn't look like YouTube Music. Save it anyway?
+Ese enlace no parece de Spotify. Guardarlo igual?	That link doesn't look like Spotify. Save it anyway?
+YouTube Music en Chrome	YouTube Music in Chrome
+YouTube Music en Edge	YouTube Music in Edge
+Cualquiera que suene	Whatever is playing
+Ninguna	None
+Supr	Delete
+Inicio	Home
+Fin	End
+RePag	PgUp
+AvPag	PgDn
+Abrir el menu	Open the menu
+Prender / apagar	Turn on / off
+Radio siguiente	Next radio
+Radio anterior	Previous radio
+Tema siguiente	Next song
+Tema anterior	Previous song
+Bajar volumen	Volume down
+Subir volumen	Volume up
+Reproductor fijo	Pinned player
+Play / pausa	Play / pause
+Repetir	Repeat
+Aleatorio	Shuffle
+Instalar	Install
+Emisora en la rueda	Radio wheel station
+Mis radios	My radios
+Opciones	Options
+Teclas	Keys
+Guardar cambios	Save changes
+Primero instala OwnWave (en la seccion Instalar).	Install OwnWave first (in the Install section).
+Tu emisora en la rueda de radio: tu música local, Spotify o YouTube Music.	Your own station on the radio wheel: your local music, Spotify or YouTube Music.
+Carpeta de vodka o larp	vodka or larp folder
+Es la carpeta donde esta vodka.exe (o larp.exe), con la que abris el juego.	The folder that has vodka.exe (or larp.exe), the one you launch the game with.
+Detectar	Detect
+Desinstalar	Uninstall
+Abrir carpeta	Open folder
+Que hace falta	Requirements
+- GTA VI 1.0.2.1 corriendo con vodka o larp (modo historia, sin conexion).\n	- GTA VI 1.0.2.1 running with vodka or larp (story mode, offline).\n
+- Un teclado con pad numerico (las teclas se pueden cambiar en Teclas).\n	- A keyboard with a numpad (keys can be changed in Keys).\n
+- ScriptHook VI viene incluido: no hay que bajar nada mas.	- ScriptHook VI is included: nothing else to download.
+Elegi la carpeta donde esta vodka.exe o larp.exe	Choose the folder that has vodka.exe or larp.exe
+No encontre vodka.exe ni larp.exe. Elegi la carpeta con Buscar...	Couldn't find vodka.exe or larp.exe. Choose the folder with Browse...
+Encontre varias:\n\n	Found several:\n\n
+\n\nPuse la primera. Si es otra, elegila con Buscar...	\n\nI picked the first one. If it's another, choose it with Browse...
+Elegi la carpeta de vodka o larp.	Choose your vodka or larp folder.
+En esa carpeta no esta vodka.exe ni larp.exe.	That folder doesn't have vodka.exe or larp.exe.
+OwnWave no esta instalado ahi todavia.	OwnWave isn't installed there yet.
+OwnWave esta instalado y al dia.	OwnWave is installed and up to date.
+Reinstalar	Reinstall
+OwnWave esta instalado, pero esta es una version mas nueva.	OwnWave is installed, but this is a newer version.
+Actualizar	Update
+El juego esta abierto (	The game is running (
+). Cerralo y volve a probar.	). Close it and try again.
+\nListo. Ahora arma tus radios en \"Mis radios\".	\nDone. Now set up your radios in \"My radios\".
+Instalado	Installed
+Windows no dejo escribir en esa carpeta. Abri OwnWave Setup como administrador (clic derecho > Ejecutar como administrador).	Windows didn't allow writing to that folder. Run OwnWave Setup as administrator (right-click > Run as administrator).
+No se pudo instalar: 	Couldn't install:
+Desinstalar OwnWave?\n\nTus radios y ajustes quedan guardados.\n\nQueres sacar tambien ScriptHook VI? (Si = sacar todo, No = solo OwnWave)	Uninstall OwnWave?\n\nYour radios and settings are kept.\n\nRemove ScriptHook VI too? (Yes = remove everything, No = only OwnWave)
+No se pudo desinstalar: 	Couldn't uninstall:
+Asi se ve tu emisora en la rueda de radio del juego.	This is how your station looks on the game's radio wheel.
+Cambiar portada...	Change cover...
+La de OwnWave	OwnWave's
+Nombre en la rueda	Name on the wheel
+Vacio = se ve el nombre de la radio que estas escuchando.	Empty = shows the name of the radio you're listening to.
+Portada	Cover
+Cualquier imagen jpg o png. Si no es cuadrada, se recorta el centro (como en la vista previa).	Any jpg or png image. If it isn't square, the center is cropped (as in the preview).
+Agregar la emisora a la rueda del juego	Add the station to the game's radio wheel
+Si lo apagas, la musica suena en el lugar de \"radio apagada\".	If you turn this off, the music plays in the \"radio off\" slot.
+Portada de la emisora	Station cover
+Logo del juego\n(clic para elegir)	Game logo\n(click to choose)
+Sin guardar	Unsaved
+Cada radio es tu musica de la PC o una playlist de Spotify / YouTube Music. En el juego se cambia con Num 4 y Num 6.	Each radio is music from your PC or a Spotify / YouTube Music playlist. In game, switch with Num 4 and Num 6.
+Carpeta de radios	Radios folder
+Cambiar...	Change...
+Abrir	Open
+Musica	Music
++  Nueva radio	+  New radio
+Editar	Edit
+Tambien hay siempre una radio \"App de musica\": maneja lo que este sonando en Spotify o YouTube Music.	There's always a \"App de musica\" radio too: it controls whatever is playing in Spotify or YouTube Music.
+Carpeta donde se guardan las radios de OwnWave	Folder where OwnWave keeps your radios
+Guardado	Saved
+Primero elegi la carpeta de radios.	Choose the radios folder first.
+Radio creada	Radio created
+No se pudo guardar la radio: 	Couldn't save the radio:
+Elegi una radio de la lista.	Choose a radio from the list.
+Radio guardada	Radio saved
+Quitar la radio \"	Remove the radio \"
+\"?\n\nEsa carpeta tiene 	\"?\n\nThat folder has
+ temas adentro, asi que la carpeta va a la Papelera de reciclaje (de ahi se puede recuperar).	 songs inside, so the folder goes to the Recycle Bin (you can restore it from there).
+\"?\n\nTu musica no se toca: solo se quita la radio (va a la Papelera de reciclaje).	\"?\n\nYour music isn't touched: only the radio is removed (it goes to the Recycle Bin).
+Radio quitada	Radio removed
+No se pudo quitar: 	Couldn't remove:
+Tambien se cambian en el juego, en el menu (Num /).	You can also change these in game, in the menu (Num /).
+Volumen	Volume
+Arranca prendida	Starts turned on
+Orden aleatorio	Shuffle
+Repetir el tema	Repeat song
+App que maneja \"App de musica\"	App controlled by \"App de musica\"
+Tarjeta en pantalla	On-screen card
+Mostrar la tarjeta al cambiar de tema	Show the card when the song changes
+Con la caratula	With the cover
+Reproductor fijo en pantalla	Pinned player on screen
+Estilo	Style
+Vidrio (Mica)	Glass (Mica)
+Posicion	Position
+Arriba a la izquierda	Top left
+Arriba a la derecha	Top right
+Abajo a la izquierda	Bottom left
+Abajo a la derecha	Bottom right
+Tamano	Size
+Chica	Small
+Mediana	Medium
+Grande	Large
+Segundos	Seconds
+Por defecto todo esta en el pad numerico (con Bloq Num prendido).	By default everything is on the numpad (with Num Lock on).
+Volver a las de fabrica	Restore defaults
+Primero instala OwnWave.	Install OwnWave first.
+Guardado. Se ve la proxima vez que abras el juego.	Saved. You'll see it the next time you open the game.
+No se pudo guardar: 	Couldn't save:
+Hay cambios sin guardar. Guardarlos?	There are unsaved changes. Save them?

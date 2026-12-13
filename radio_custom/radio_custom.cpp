@@ -1,0 +1,2330 @@
+// OwnWave - Custom Radio for GTA VI: radios propias para GTA VI (ScriptHook VI, modo historia).
+//
+// Radios: cada subcarpeta de "Radio Custom" (en la carpeta de larp) es una radio.
+//   - Musica local: los archivos de la carpeta (mp3, m4a, aac, wav, flac, wma).
+//   - Caratula: logo.png / logo.jpg / cover.jpg / folder.jpg de la carpeta.
+//   - radio.ini (opcional): nombre, y para una radio de Spotify / YouTube Music:
+//       tipo = app, app = spotify|youtube, playlist = <enlace>, navegador = <.exe> (opcional)
+//     Sin logo, la caratula de la playlist se baja sola (oEmbed) y se guarda como logo.jpg.
+//   Ademas siempre hay una radio "App de musica": controla lo que ya suene en Windows.
+//
+// Donde suena: en el lugar de "radio apagada" de la rueda de radio del juego.
+// Tarjeta en pantalla: caratula + radio + tema, unos segundos al cambiar.
+// Menu (Num /) y teclas en el teclado numerico, reasignables (Num 8 reproductor fijo con controles). Todo se guarda en ownwave.ini.
+//
+// Hilos: natives, menu y texto en el script (ScriptMain); audio, carpetas e imagenes en
+// AudioThread; la imagen se dibuja en el present (card_overlay.cpp); teclado en OnKey.
+
+#include "card_overlay.h"
+#include "card_render.h"
+#include "menu_render.h"
+#include "wheel_station.h"
+#include "wheel_logo.h"
+
+#include <shvi/shvi.hpp>
+#include <shvi/natives_full.hpp>
+#include <shvi/ui.hpp>
+#include <shvi/vi_ui.hpp>
+
+#include <windows.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
+
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.h>
+#include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Media.Core.h>
+#include <winrt/Windows.Media.Playback.h>
+#include <winrt/Windows.Storage.FileProperties.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Web.Http.h>
+
+#include <algorithm>
+#include <cstring>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cwctype>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace winrt;
+using namespace winrt::Windows::Graphics::Imaging;
+using namespace winrt::Windows::Media;
+using namespace winrt::Windows::Media::Control;
+using namespace winrt::Windows::Media::Core;
+using namespace winrt::Windows::Media::Playback;
+using namespace winrt::Windows::Storage;
+using namespace winrt::Windows::Storage::FileProperties;
+using namespace winrt::Windows::Storage::Streams;
+
+namespace {
+
+// ------------------------------------------------------------------ utilidades
+
+std::string Utf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::wstring Wide(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::wstring Lower(std::wstring s) {
+    std::transform(s.begin(), s.end(), s.begin(), ::towlower);
+    return s;
+}
+
+std::wstring Trim(std::wstring v) {
+    if (auto c = v.find(L';'); c != std::wstring::npos) v.resize(c);  // comentario al final
+    while (!v.empty() && iswspace(v.back())) v.pop_back();
+    while (!v.empty() && iswspace(v.front())) v.erase(v.begin());
+    return v;
+}
+
+std::wstring ReadIni(const std::wstring& file, const wchar_t* section, const wchar_t* key, const wchar_t* def) {
+    wchar_t buf[2048];
+    GetPrivateProfileStringW(section, key, def, buf, static_cast<DWORD>(std::size(buf)), file.c_str());
+    return Trim(buf);
+}
+
+std::wstring ModuleDir() {
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&ModuleDir), &self);
+    wchar_t buf[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(self, buf, static_cast<DWORD>(std::size(buf)));
+    return fs::path(std::wstring(buf, n)).parent_path().wstring();
+}
+
+std::wstring Expand(const std::wstring& s) {
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = ExpandEnvironmentStringsW(s.c_str(), buf, static_cast<DWORD>(std::size(buf)));
+    return (n > 0 && n <= std::size(buf)) ? std::wstring(buf) : s;
+}
+
+// ------------------------------------------------------------------ teclas
+
+// Idioma de los textos del juego (idioma = es | en en ownwave.ini).
+std::atomic<bool> g_en{false};
+const char* T(const char* es, const char* en) { return g_en ? en : es; }
+const wchar_t* T(const wchar_t* es, const wchar_t* en) { return g_en ? en : es; }
+
+struct KeyName {
+    UINT vk;
+    const char* name;
+};
+const KeyName kKeys[] = {
+    {0, "Ninguna"},   {0x70, "F1"},      {0x71, "F2"},      {0x72, "F3"},      {0x73, "F4"},
+    {0x74, "F5"},     {0x75, "F6"},      {0x76, "F7"},      {0x77, "F8"},      {0x78, "F9"},
+    {0x79, "F10"},    {0x7A, "F11"},     {0x7B, "F12"},     {0x60, "Num 0"},   {0x61, "Num 1"},
+    {0x62, "Num 2"},  {0x63, "Num 3"},   {0x64, "Num 4"},   {0x65, "Num 5"},   {0x66, "Num 6"},
+    {0x67, "Num 7"},  {0x68, "Num 8"},   {0x69, "Num 9"},   {0x6A, "Num *"},   {0x6B, "Num +"},
+    {0x6D, "Num -"},  {0x6F, "Num /"},   {0x6E, "Num ."},   {0x2D, "Insert"},  {0x2E, "Supr"},
+    {0x24, "Inicio"},
+    {0x23, "Fin"},    {0x21, "RePag"},   {0x22, "AvPag"},
+};
+constexpr int kKeyCount = static_cast<int>(std::size(kKeys));
+
+const char* KeyLabel(int i) {
+    const char* n = kKeys[i].name;
+    if (!g_en) return n;
+    static const std::pair<const char*, const char*> tr[] = {{"Ninguna", "None"}, {"Supr", "Delete"}, {"Inicio", "Home"},
+                                                            {"Fin", "End"}, {"RePag", "PgUp"}, {"AvPag", "PgDn"}};
+    for (const auto& p : tr)
+        if (std::strcmp(p.first, n) == 0) return p.second;
+    return n;
+}
+
+int KeyIndex(UINT vk) {
+    for (int i = 0; i < kKeyCount; ++i)
+        if (kKeys[i].vk == vk) return i;
+    return 0;
+}
+
+enum Bind { kMenu, kToggle, kNextRadio, kPrevRadio, kNextTrack, kPrevTrack, kVolDown, kVolUp,
+            kPin, kPlayPause, kRepeat, kShuffle, kBindCount };
+const wchar_t* kBindIni[kBindCount] = {L"tecla_menu",      L"tecla_encender",    L"tecla_radio_siguiente",
+                                       L"tecla_radio_anterior", L"tecla_siguiente", L"tecla_anterior",
+                                       L"tecla_volumen_menos", L"tecla_volumen_mas",
+                                       L"tecla_reproductor", L"tecla_pausa", L"tecla_repetir", L"tecla_aleatorio"};
+const char* kBindLabel[kBindCount] = {"Abrir menu",     "Encender / apagar", "Radio siguiente", "Radio anterior",
+                                      "Siguiente tema", "Tema anterior",     "Bajar volumen",   "Subir volumen",
+                                      "Reproductor fijo", "Play / pausa",    "Repetir tema",    "Aleatorio"};
+const char* kBindLabelEn[kBindCount] = {"Open menu", "Turn on / off", "Next radio", "Previous radio", "Next song", "Previous song",
+                                        "Volume down", "Volume up", "Pinned player", "Play / pause", "Repeat song", "Shuffle"};
+// Todo en el teclado numerico (con Bloq Num activado): F1-F10 los usa larp (F7 primera persona,
+// F9 panel, F10 ajustes).
+const UINT kBindDefault[kBindCount] = {VK_DIVIDE, VK_NUMPAD0, VK_NUMPAD6, VK_NUMPAD4, VK_NUMPAD3, VK_NUMPAD1,
+                                       VK_SUBTRACT, VK_ADD,
+                                       VK_NUMPAD8, VK_NUMPAD5, VK_NUMPAD7, VK_NUMPAD9};
+
+// ------------------------------------------------------------------ config
+
+std::wstring g_ini;
+std::wstring g_radiosDir;
+std::mutex g_appMutex;
+std::wstring g_appName;  // la app de la radio "App de musica" (con g_appMutex)
+
+std::wstring AppName() {
+    std::lock_guard lock(g_appMutex);
+    return g_appName;
+}
+
+struct AppPreset {
+    const char* label;
+    const wchar_t* match;
+    const char* labelEn;
+};
+const AppPreset kApps[] = {
+    {"Spotify", L"spotify", "Spotify"},
+    {"YouTube Music", L"youtube", "YouTube Music"},  // en cualquier navegador o en una app de YouTube Music
+    {"Cualquiera que suene", L"", "Whatever is playing"},
+};
+
+// Nombre para mostrar de una app, a partir de su id de Windows o de lo que dice el ini
+// ("spotify", "Spotify.exe", "chrome"...). Vacio si no se sabe cual es.
+std::wstring AppLabel(const std::wstring& id) {
+    std::wstring l = Lower(id);
+    if (l.empty()) return L"";
+    if (l.find(L"spotify") != std::wstring::npos) return L"Spotify";
+    if (l.find(L"youtube") != std::wstring::npos || l.find(L"ytmusic") != std::wstring::npos ||
+        l.find(L"chrome") != std::wstring::npos || l.find(L"msedge") != std::wstring::npos)
+        return L"YouTube Music";
+    return L"";
+}
+
+// Navegadores: una radio de YouTube Music en el navegador puede terminar en cualquiera (se abre en el
+// predeterminado), asi que entre ellos vale cualquiera. Ids de Windows y nombres de .exe, en minusculas.
+const wchar_t* kBrowsers[] = {L"msedge", L"chrome", L"brave", L"opera", L"firefox", L"vivaldi", L"zen"};
+bool IsBrowserMatch(const std::wstring& m) {
+    if (m == L"youtube") return true;  // la app de YouTube Music corre dentro de Edge o Chrome
+    for (const wchar_t* b : kBrowsers)
+        if (m == b) return true;
+    return false;
+}
+// El .exe de la app de un id de Windows ("MSEdge", "Chrome", "Spotify.exe"...). Vacio si no se sabe.
+std::wstring ExeOfAppId(std::wstring id) {
+    id = Lower(id);
+    if (id.find(L"spotify") != std::wstring::npos) return L"spotify";
+    if (id.find(L"308046b0af4a39cb") != std::wstring::npos) return L"firefox";  // el id de Firefox
+    for (const wchar_t* b : kBrowsers)
+        if (id.find(b) != std::wstring::npos) return b;
+    return L"";
+}
+
+std::atomic<bool> g_enabled{true};
+std::atomic<int> g_volume{30};
+std::atomic<bool> g_shuffle{true};
+std::atomic<bool> g_showCard{true};
+std::atomic<bool> g_menuClassic{false};  // menu_estilo = clasico: el menu viejo (rectangulos del juego)
+std::atomic<bool> g_cardImage{true};  // la caratula (imagen) dentro de la tarjeta
+std::atomic<int> g_cardStyle{0};      // card::Style: 0 vidrio, 1 spotify
+std::atomic<int> g_cardW{0}, g_cardH{0};  // tamano en pixeles de la ultima tarjeta armada
+std::atomic<int> g_cardPos{0};       // 0 arriba izq, 1 arriba der, 2 abajo izq, 3 abajo der
+std::atomic<int> g_cardSize{1};      // 0 chica, 1 mediana, 2 grande
+std::atomic<int> g_cardSeconds{6};
+std::atomic<bool> g_pinned{false};   // reproductor fijo: la tarjeta queda en pantalla con controles
+std::atomic<bool> g_paused{false};   // pausa pedida con la tecla o el menu
+std::atomic<int> g_repeat{1};        // musica local: 1 = repite la lista, 2 = repite el tema
+std::atomic<int> g_where{0};         // 0 = en "radio apagada", 1 = siempre en vehiculos, 2 = estacion fija
+std::atomic<int> g_fixedStation{-1};
+std::atomic<bool> g_wheelStation{true};  // emisora propia en la rueda de radio del juego
+std::wstring g_wheelNameFixed;      // nombre fijo en la rueda (vacio = el de la radio elegida)
+std::wstring g_wheelLogo;           // imagen para el logo de la rueda (vacio = sin logo propio)
+std::atomic<UINT> g_keys[kBindCount];
+std::mutex g_lastRadioMutex;
+std::wstring g_lastRadio;            // nombre de la radio elegida, para recordarla
+
+int IniInt(const wchar_t* key, int def) {
+    std::wstring v = ReadIni(g_ini, L"radio", key, L"");
+    if (v.empty()) return def;
+    try {
+        return std::stoi(v, nullptr, 0);
+    } catch (...) {
+        return def;
+    }
+}
+
+void IniWrite(const wchar_t* key, const std::wstring& value) {
+    WritePrivateProfileStringW(L"radio", key, value.c_str(), g_ini.c_str());
+}
+
+std::wstring Hex(UINT v) {
+    wchar_t b[16];
+    swprintf_s(b, L"0x%02X", v);
+    return b;
+}
+
+void LoadConfig() {
+    g_ini = ModuleDir() + L"\\ownwave.ini";
+    // Instalaciones viejas: si solo existe radio_custom.ini, se sigue usando ese.
+    if (!fs::exists(g_ini) && fs::exists(ModuleDir() + L"\\radio_custom.ini")) g_ini = ModuleDir() + L"\\radio_custom.ini";
+    fs::path larpRoot = fs::path(ModuleDir()).parent_path().parent_path().parent_path();
+    std::wstring dir = ReadIni(g_ini, L"radio", L"carpeta_radios", L"");
+    if (dir.empty()) dir = ReadIni(g_ini, L"radio", L"carpeta_musica", L"");  // nombre viejo
+    g_radiosDir = dir.empty() ? (larpRoot / L"Radio Custom").wstring() : Expand(dir);
+    g_en = Lower(ReadIni(g_ini, L"radio", L"idioma", L"es")) == L"en";
+    g_menuClassic = Lower(ReadIni(g_ini, L"radio", L"menu_estilo", L"ownwave")) == L"clasico";
+    g_appName = ReadIni(g_ini, L"radio", L"app", L"spotify");
+    g_volume = std::clamp(IniInt(L"volumen", 30), 0, 100);
+    g_shuffle = IniInt(L"aleatorio", 1) != 0;
+    g_enabled = IniInt(L"encendida_al_inicio", 1) != 0;
+    g_showCard = IniInt(L"mostrar_tarjeta", IniInt(L"mostrar_titulos", 1)) != 0;
+    g_cardImage = IniInt(L"tarjeta_imagen", 1) != 0;
+    g_cardStyle = Lower(ReadIni(g_ini, L"radio", L"tarjeta_estilo", L"vidrio")) == L"spotify" ? 1 : 0;
+    g_cardPos = std::clamp(IniInt(L"tarjeta_posicion", 0), 0, 3);
+    g_cardSize = std::clamp(IniInt(L"tarjeta_tamano", 1), 0, 2);
+    g_cardSeconds = std::clamp(IniInt(L"tarjeta_segundos", 6), 2, 30);
+    g_pinned = IniInt(L"tarjeta_fija", 0) != 0;
+    g_repeat = IniInt(L"repetir_tema", 0) != 0 ? 2 : 1;
+    g_wheelStation = IniInt(L"emisora_en_rueda", 1) != 0;
+    g_wheelNameFixed = ReadIni(g_ini, L"radio", L"nombre_rueda", L"OwnWave");
+    g_wheelLogo = Expand(ReadIni(g_ini, L"radio", L"portada_rueda", L"ownwave_portada.jpg"));
+    if (!g_wheelLogo.empty() && fs::path(g_wheelLogo).is_relative()) g_wheelLogo = ModuleDir() + L"\\" + g_wheelLogo;
+    g_lastRadio = ReadIni(g_ini, L"radio", L"radio_actual", L"");
+    std::wstring where = Lower(ReadIni(g_ini, L"radio", L"estacion_apagada", L"auto"));
+    if (where == L"auto" || where.empty()) {
+        g_where = 0;
+    } else {
+        int n = IniInt(L"estacion_apagada", -2);
+        g_where = n == -1 ? 1 : 2;
+        g_fixedStation = n;
+    }
+    for (int b = 0; b < kBindCount; ++b) g_keys[b] = static_cast<UINT>(IniInt(kBindIni[b], kBindDefault[b]));
+}
+
+void SaveConfig() {
+    IniWrite(L"volumen", std::to_wstring(g_volume.load()));
+    IniWrite(L"aleatorio", g_shuffle ? L"1" : L"0");
+    IniWrite(L"encendida_al_inicio", g_enabled ? L"1" : L"0");
+    IniWrite(L"mostrar_tarjeta", g_showCard ? L"1" : L"0");
+    IniWrite(L"tarjeta_imagen", g_cardImage ? L"1" : L"0");
+    IniWrite(L"tarjeta_estilo", g_cardStyle == 1 ? L"spotify" : L"vidrio");
+    IniWrite(L"tarjeta_posicion", std::to_wstring(g_cardPos.load()));
+    IniWrite(L"tarjeta_tamano", std::to_wstring(g_cardSize.load()));
+    IniWrite(L"tarjeta_segundos", std::to_wstring(g_cardSeconds.load()));
+    IniWrite(L"tarjeta_fija", g_pinned ? L"1" : L"0");
+    IniWrite(L"repetir_tema", g_repeat == 2 ? L"1" : L"0");
+    IniWrite(L"emisora_en_rueda", g_wheelStation ? L"1" : L"0");
+    IniWrite(L"app", AppName());
+    {
+        std::lock_guard lock(g_lastRadioMutex);
+        IniWrite(L"radio_actual", g_lastRadio);
+    }
+    IniWrite(L"estacion_apagada", g_where == 0 ? L"auto" : g_where == 1 ? L"-1" : std::to_wstring(g_fixedStation.load()));
+    for (int b = 0; b < kBindCount; ++b) IniWrite(kBindIni[b], Hex(g_keys[b]));
+}
+
+// ------------------------------------------------------------------ radios
+
+struct Station {
+    std::wstring name;
+    fs::path dir;               // vacio para la radio "App de musica"
+    bool app = false;
+    std::wstring appMatch;      // parte del id de la app (vacio = cualquiera)
+    std::wstring playlist;      // enlace de Spotify / YouTube Music
+    std::wstring browser;       // .exe del navegador elegido en el Setup (vacio = el predeterminado)
+    fs::path logo;              // caratula de la radio (puede no existir)
+    bool logoOnly = false;      // radio.ini caratula = radio: siempre el logo, nunca la tapa del tema
+    std::vector<fs::path> files;
+    bool builtinApp = false;
+};
+
+const wchar_t* kAudioExt[] = {L".mp3", L".m4a", L".aac", L".wav", L".flac", L".wma"};
+const wchar_t* kLogoNames[] = {L"logo.png", L"logo.jpg", L"logo.jpeg", L"cover.png", L"cover.jpg", L"folder.jpg", L"folder.png"};
+
+bool IsAudio(const fs::path& p) {
+    std::wstring ext = Lower(p.extension().wstring());
+    return std::find(std::begin(kAudioExt), std::end(kAudioExt), ext) != std::end(kAudioExt);
+}
+
+fs::path FindLogo(const fs::path& dir) {
+    std::error_code ec;
+    for (const wchar_t* n : kLogoNames)
+        if (fs::is_regular_file(dir / n, ec)) return dir / n;
+    // Si no hay ninguno con esos nombres pero hay una sola imagen en la carpeta, esa es la portada.
+    fs::path only;
+    int images = 0;
+    for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::wstring ext = Lower(it->path().extension().wstring());
+        if (it->is_regular_file(ec) && (ext == L".jpg" || ext == L".jpeg" || ext == L".png")) {
+            only = it->path();
+            ++images;
+        }
+    }
+    return images == 1 ? only : fs::path{};
+}
+
+std::vector<fs::path> AudioFiles(const fs::path& dir, bool recursive) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    if (recursive) {
+        for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+             it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (ec) break;
+            if (it->is_regular_file(ec) && IsAudio(it->path())) out.push_back(it->path());
+        }
+    } else {
+        for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec) && IsAudio(it->path())) out.push_back(it->path());
+    }
+    return out;
+}
+
+std::vector<Station> ScanStations() {
+    std::vector<Station> out;
+    std::error_code ec;
+    fs::path root = g_radiosDir;
+    fs::create_directories(root, ec);
+    // Musica suelta en la carpeta principal: una radio "OwnWave".
+    if (auto loose = AudioFiles(root, false); !loose.empty()) {
+        Station s;
+        s.name = L"OwnWave";
+        s.dir = root;
+        s.files = std::move(loose);
+        s.logo = FindLogo(root);
+        out.push_back(std::move(s));
+    }
+    std::vector<fs::path> dirs;
+    for (auto it = fs::directory_iterator(root, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+        if (it->is_directory(ec)) dirs.push_back(it->path());
+    std::sort(dirs.begin(), dirs.end());
+    for (const auto& d : dirs) {
+        Station s;
+        s.dir = d;
+        std::wstring ini = (d / L"radio.ini").wstring();
+        s.name = ReadIni(ini, L"radio", L"nombre", d.filename().wstring().c_str());
+        s.app = Lower(ReadIni(ini, L"radio", L"tipo", L"local")) == L"app";
+        s.appMatch = Lower(ReadIni(ini, L"radio", L"app", L"spotify"));
+        s.playlist = ReadIni(ini, L"radio", L"playlist", L"");
+        s.browser = ReadIni(ini, L"radio", L"navegador", L"");
+        s.logo = FindLogo(d);
+        s.logoOnly = Lower(ReadIni(ini, L"radio", L"caratula", L"tema")) == L"radio";
+        if (!s.app) {
+            // carpeta = <ruta>: la musica esta en otra carpeta (asi no hay que copiarla).
+            const std::wstring src = Expand(ReadIni(ini, L"radio", L"carpeta", L""));
+            std::error_code ec2;
+            s.files = AudioFiles(!src.empty() && fs::is_directory(src, ec2) ? fs::path(src) : d, true);
+            if (s.files.empty()) continue;  // carpeta sin musica: no es una radio
+        }
+        out.push_back(std::move(s));
+    }
+    Station app;
+    app.name = T(L"App de musica", L"Music app");
+    app.app = true;
+    app.builtinApp = true;
+    out.push_back(std::move(app));
+    return out;
+}
+
+// ------------------------------------------------------------------ estado compartido
+
+std::atomic<bool> g_wantPlay{false};
+std::atomic<int> g_nextRequests{0};
+std::atomic<int> g_prevRequests{0};
+std::atomic<int> g_radioStep{0};       // +1 / -1 por teclas
+std::atomic<int> g_radioPick{-1};      // elegida en el menu
+std::atomic<bool> g_rescan{false};     // volver a leer las carpetas
+std::atomic<bool> g_reshuffle{false};
+std::atomic<bool> g_menuOpen{false};
+std::atomic<bool> g_saveSoon{false};
+
+std::mutex g_msgMutex;
+std::vector<std::string> g_logQueue;
+std::string g_helpText;                // aviso corto en el cuadro de ayuda
+std::deque<shvi::ui::Action> g_menuInput;
+
+// Cuando hay que mostrar la tarjeta (con g_msgMutex). La imagen ya la armo el hilo de audio.
+struct CardInfo {
+    uint64_t seq = 0;                  // cambia cada vez que hay que mostrarla
+} g_card;
+std::atomic<int> g_appVolumeStep{0};   // +/- para el volumen de la app (Spotify...)
+std::atomic<bool> g_curIsApp{false};   // la radio actual es de Spotify / YouTube Music
+std::atomic<bool> g_cardTest{false};   // menu: mostrar la tarjeta ahora (vista previa)
+std::atomic<bool> g_cardTestShow{false};  // la proxima tarjeta es de prueba: se ve aunque estes a pie
+std::atomic<int> g_shuffleToggle{0};   // teclas: cambiar aleatorio / repetir (los atiende el hilo de audio)
+std::atomic<int> g_repeatToggle{0};
+
+// Estado que muestran los controles de la tarjeta (solo el hilo de audio).
+struct Controls {
+    bool playing = true, shuffle = false;
+    int repeat = 1;
+} g_ctl;
+
+// Lista de radios para el menu (con g_msgMutex).
+std::vector<std::string> g_radioNames;
+std::atomic<int> g_radioIndex{0};
+std::atomic<uint64_t> g_radiosVersion{0};
+
+void QueueLog(const std::string& s) {
+    std::lock_guard lock(g_msgMutex);
+    g_logQueue.push_back("ownwave: " + s);
+}
+
+void Help(const std::string& s) {
+    std::lock_guard lock(g_msgMutex);
+    g_helpText = s;
+}
+
+// Arma la tarjeta (solo desde el hilo de audio). show = true la muestra de nuevo; false solo la
+// actualiza si ya se esta viendo (barra de progreso, cambio de estilo).
+card::Content g_lastCard;
+void RenderCard(card::Content c, bool show) {
+    g_lastCard = c;  // con la tapa, por si despues se vuelve a prender la caratula
+    if (!g_cardImage) c.cover = {};
+    c.controls = g_pinned;
+    c.playing = g_ctl.playing;
+    c.shuffle = g_ctl.shuffle;
+    c.repeat = g_ctl.repeat;
+    const float sizes[] = {0.8f, 1.0f, 1.25f};
+    float scale = sizes[std::clamp(g_cardSize.load(), 0, 2)] * std::max(480, card::ScreenHeight()) / 1080.0f;
+    card::Image img = card::Render(c, static_cast<card::Style>(std::clamp(g_cardStyle.load(), 0, card::kStyleCount - 1)), scale);
+    if (img.bgra.empty()) return;
+    g_cardW = img.w;
+    g_cardH = img.h;
+    card::SetImage(std::move(img));
+    if (show) {
+        std::lock_guard lock(g_msgMutex);
+        ++g_card.seq;
+    }
+}
+
+std::wstring Upper(std::wstring s) {
+    CharUpperBuffW(s.data(), static_cast<DWORD>(s.size()));
+    return s;
+}
+
+std::wstring Clock(double seconds) {
+    if (seconds < 0) seconds = 0;
+    int t = static_cast<int>(seconds);
+    wchar_t b[32];
+    if (t >= 3600) swprintf_s(b, L"%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60);
+    else swprintf_s(b, L"%d:%02d", t / 60, t % 60);
+    return b;
+}
+
+// ------------------------------------------------------------------ volumen por app (mezclador de Windows)
+
+// Sube o baja el volumen de la app en el mezclador de Windows (el mismo que el de "Mezclador de volumen").
+// Devuelve el volumen nuevo 0..100, o -1 si la app no tiene sonido abierto.
+int StepAppVolume(const std::wstring& match, int step) {
+    std::vector<std::wstring> names;
+    if (!match.empty()) names.push_back(match);  // "youtube": apps de YouTube Music ("YouTube Music.exe")
+    const bool browser = IsBrowserMatch(match);
+    if (browser)
+        for (const wchar_t* b : kBrowsers)
+            if (match != b) names.push_back(b);
+    int result = -1;
+    try {
+        com_ptr<IMMDeviceEnumerator> en;
+        check_hresult(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put())));
+        com_ptr<IMMDevice> dev;
+        check_hresult(en->GetDefaultAudioEndpoint(eRender, eConsole, dev.put()));
+        com_ptr<IAudioSessionManager2> mgr;
+        check_hresult(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, mgr.put_void()));
+        com_ptr<IAudioSessionEnumerator> sessions;
+        check_hresult(mgr->GetSessionEnumerator(sessions.put()));
+        int count = 0;
+        sessions->GetCount(&count);
+        float target = -1;
+        // En navegadores, primero los que estan sonando ahora (Chrome abierto en silencio no cuenta).
+        for (int pass = browser ? 0 : 1; pass < 2 && result < 0; ++pass)
+        for (const auto& want : names) {
+            for (int i = 0; i < count; ++i) {
+                com_ptr<IAudioSessionControl> ctl;
+                if (FAILED(sessions->GetSession(i, ctl.put()))) continue;
+                if (pass == 0) {
+                    AudioSessionState state = AudioSessionStateInactive;
+                    if (FAILED(ctl->GetState(&state)) || state != AudioSessionStateActive) continue;
+                }
+                auto ctl2 = ctl.try_as<IAudioSessionControl2>();
+                DWORD pid = 0;
+                if (!ctl2 || FAILED(ctl2->GetProcessId(&pid)) || pid == 0) continue;
+                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (!h) continue;
+                wchar_t path[MAX_PATH];
+                DWORD len = MAX_PATH;
+                bool ok = QueryFullProcessImageNameW(h, 0, path, &len) != 0;
+                CloseHandle(h);
+                if (!ok) continue;
+                std::wstring exe = Lower(fs::path(std::wstring(path, len)).filename().wstring());
+                if (want.size() && exe.find(want) == std::wstring::npos) continue;
+                auto vol = ctl.try_as<ISimpleAudioVolume>();
+                if (!vol) continue;
+                if (target < 0) {  // todas las sesiones de la app quedan con el mismo volumen
+                    float v = 0;
+                    vol->GetMasterVolume(&v);
+                    target = std::clamp(std::round(v * 20 + step) / 20.0f, 0.0f, 1.0f);
+                }
+                vol->SetMasterVolume(target, nullptr);
+                result = static_cast<int>(std::lround(target * 100));
+            }
+            if (result >= 0) break;
+        }
+    } catch (...) {
+    }
+    return result;
+}
+
+// ------------------------------------------------------------------ imagenes
+
+std::atomic<uint64_t> g_imageIds{1};
+
+// Decodifica una imagen (png, jpg...) a BGRA, como mucho de 256 px de lado.
+card::Image Decode(IRandomAccessStream const& stream) {
+    card::Image img;
+    try {
+        auto dec = BitmapDecoder::CreateAsync(stream).get();
+        uint32_t w = dec.OrientedPixelWidth(), h = dec.OrientedPixelHeight();
+        if (w == 0 || h == 0) return img;
+        double k = std::min(1.0, 256.0 / std::max(w, h));
+        BitmapTransform tr;
+        tr.ScaledWidth(std::max<uint32_t>(1, static_cast<uint32_t>(w * k)));
+        tr.ScaledHeight(std::max<uint32_t>(1, static_cast<uint32_t>(h * k)));
+        tr.InterpolationMode(BitmapInterpolationMode::Fant);
+        auto pd = dec.GetPixelDataAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Straight, tr,
+                                        ExifOrientationMode::RespectExifOrientation,
+                                        ColorManagementMode::DoNotColorManage).get();
+        auto px = pd.DetachPixelData();
+        img.w = static_cast<int>(tr.ScaledWidth());
+        img.h = static_cast<int>(tr.ScaledHeight());
+        img.bgra.assign(px.begin(), px.end());
+        if (img.bgra.size() != static_cast<size_t>(img.w) * img.h * 4) return {};
+        img.id = g_imageIds++;
+    } catch (...) {
+        return {};
+    }
+    return img;
+}
+
+card::Image ImageFromFile(const fs::path& p) {
+    try {
+        auto file = StorageFile::GetFileFromPathAsync(p.wstring()).get();
+        return Decode(file.OpenReadAsync().get());
+    } catch (...) {
+        return {};
+    }
+}
+
+// La tapa que trae el archivo de musica (si la tiene).
+card::Image ImageFromTrack(const fs::path& p) {
+    try {
+        auto file = StorageFile::GetFileFromPathAsync(p.wstring()).get();
+        auto th = file.GetThumbnailAsync(ThumbnailMode::MusicView, 256, ThumbnailOptions::UseCurrentScale).get();
+        if (!th || th.Type() != ThumbnailType::Image) return {};
+        return Decode(th);
+    } catch (...) {
+        return {};
+    }
+}
+
+// Titulo y artista de las etiquetas del archivo; si no tiene, del nombre "Artista - Titulo".
+void TrackTags(const fs::path& p, std::wstring& title, std::wstring& artist) {
+    title = p.stem().wstring();
+    artist.clear();
+    if (p.empty()) return;
+    try {
+        auto file = StorageFile::GetFileFromPathAsync(p.wstring()).get();
+        auto m = file.Properties().GetMusicPropertiesAsync().get();
+        if (!m.Title().empty()) title = std::wstring(m.Title());
+        artist = std::wstring(m.Artist());
+        if (artist.empty()) artist = std::wstring(m.AlbumArtist());
+    } catch (...) {
+    }
+    if (artist.empty()) {
+        if (auto k = title.find(L" - "); k != std::wstring::npos) {
+            artist = title.substr(0, k);
+            title = title.substr(k + 3);
+        }
+    }
+}
+
+// Baja la caratula de una playlist de Spotify / YouTube (oEmbed) y la guarda como logo.jpg.
+fs::path FetchPlaylistLogo(const Station& s) {
+    if (s.playlist.empty() || s.dir.empty()) return {};
+    std::wstring link = s.playlist, oembed;
+    std::wstring low = Lower(link);
+    auto enc = [](const std::wstring& u) { return std::wstring(winrt::Windows::Foundation::Uri::EscapeComponent(u)); };
+    if (low.find(L"spotify") != std::wstring::npos) {
+        if (low.rfind(L"spotify:", 0) == 0) {  // spotify:playlist:ID -> enlace web
+            std::wstring rest = link.substr(8);
+            std::replace(rest.begin(), rest.end(), L':', L'/');
+            link = L"https://open.spotify.com/" + rest;
+        }
+        oembed = L"https://open.spotify.com/oembed?url=" + enc(link);
+    } else if (low.find(L"youtube") != std::wstring::npos || low.find(L"youtu.be") != std::wstring::npos) {
+        if (auto p = low.find(L"list="); p != std::wstring::npos) {
+            std::wstring id = link.substr(p + 5);
+            if (auto amp = id.find(L'&'); amp != std::wstring::npos) id.resize(amp);
+            link = L"https://www.youtube.com/playlist?list=" + id;
+        }
+        oembed = L"https://www.youtube.com/oembed?format=json&url=" + enc(link);
+    } else {
+        return {};
+    }
+    try {
+        winrt::Windows::Web::Http::HttpClient http;
+        std::wstring json(http.GetStringAsync(winrt::Windows::Foundation::Uri(oembed)).get());
+        auto k = json.find(L"\"thumbnail_url\"");
+        if (k == std::wstring::npos) return {};
+        auto a = json.find(L'"', json.find(L':', k) + 1);
+        auto b = json.find(L'"', a + 1);
+        if (a == std::wstring::npos || b == std::wstring::npos) return {};
+        std::wstring url = json.substr(a + 1, b - a - 1);
+        for (size_t i; (i = url.find(L"\\/")) != std::wstring::npos;) url.replace(i, 2, L"/");
+        auto buf = http.GetBufferAsync(winrt::Windows::Foundation::Uri(url)).get();
+        fs::path out = s.dir / L"logo.jpg";
+        std::ofstream f(out, std::ios::binary);
+        f.write(reinterpret_cast<const char*>(buf.data()), buf.Length());
+        f.close();
+        QueueLog("caratula de la playlist guardada: " + Utf8(out.wstring()));
+        return out;
+    } catch (hresult_error const& e) {
+        QueueLog("no se pudo bajar la caratula de la playlist: " + Utf8(std::wstring(e.message())));
+    } catch (...) {
+    }
+    return {};
+}
+
+// Spotify y los navegadores se ponen adelante al abrir un enlace y te sacan del juego. Si el juego esta
+// adelante: se les prohibe robar el foco y, si igual una ventana de esas aparece encima en los proximos
+// segundos, se minimiza y se vuelve al juego. Otras ventanas (si cambiaste vos) no se tocan.
+// La ventana del juego: la de adelante si es nuestra, si no la ventana visible mas grande del proceso.
+HWND GameWindow() {
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    if (fg && pid == GetCurrentProcessId()) return fg;
+    struct Best {
+        HWND w = nullptr;
+        LONG area = 0;
+    } best;
+    EnumWindows(
+        [](HWND w, LPARAM p) -> BOOL {
+            DWORD id = 0;
+            GetWindowThreadProcessId(w, &id);
+            if (id != GetCurrentProcessId() || !IsWindowVisible(w) || GetWindow(w, GW_OWNER)) return TRUE;
+            RECT r{};
+            GetWindowRect(w, &r);
+            LONG a = (r.right - r.left) * (r.bottom - r.top);
+            auto* b = reinterpret_cast<Best*>(p);
+            if (a > b->area) *b = {w, a};
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&best));
+    return best.w;
+}
+
+// Trae el juego adelante aunque Windows no quiera (se engancha al hilo de la ventana de adelante).
+void BringToFront(HWND w) {
+    HWND fg = GetForegroundWindow();
+    DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+    bool attached = fgThread && fgThread != me && AttachThreadInput(me, fgThread, TRUE);
+    if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+    SetForegroundWindow(w);
+    SetFocus(w);
+    if (attached) AttachThreadInput(me, fgThread, FALSE);
+}
+
+void KeepGameInFront(std::wstring extra = L"") {
+    HWND game = GameWindow();
+    if (!game) {
+        QueueLog("ownwave: no se encontro la ventana del juego para cuidarla");
+        return;
+    }
+    LockSetForegroundWindow(LSFW_LOCK);  // solo sirve si el juego esta adelante, si no no hace nada
+    std::thread([game, extra] {
+        auto exeOf = [](HWND w) {
+            DWORD p = 0;
+            GetWindowThreadProcessId(w, &p);
+            std::wstring name;
+            if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p)) {
+                wchar_t path[MAX_PATH];
+                DWORD len = MAX_PATH;
+                if (QueryFullProcessImageNameW(h, 0, path, &len)) name = Lower(fs::path(std::wstring(path, len)).stem().wstring());
+                CloseHandle(h);
+            }
+            return name;
+        };
+        auto isIntruder = [&](const std::wstring& exe) {
+            bool intruder = exe == L"spotify" || exe == L"launcher" ||  // Opera arranca con launcher.exe
+                            exe.find(L"youtube") != std::wstring::npos ||  // apps de YouTube Music
+                            (!extra.empty() && exe == extra);  // la app elegida en el Setup (ytm-rs...)
+            for (const wchar_t* b : kBrowsers)
+                if (exe == b) intruder = true;
+            return intruder;
+        };
+        // Solo si lo que estaba adelante antes era el juego: si vos te fuiste a otra ventana, no se toca nada.
+        HWND before = game;
+        for (int i = 0; i < 200; ++i) {  // 20 segundos (Spotify cerrado tarda en abrir)
+            Sleep(100);
+            if (!IsWindow(game)) break;
+            HWND fg = GetForegroundWindow();
+            if (!fg) continue;
+            if (fg == game) {
+                before = game;
+                // Chrome a veces aparece encima del juego sin quedarse con el foco: se minimizan las ventanas
+                // de esas apps que esten por encima del juego (EnumWindows va de arriba hacia abajo).
+                struct Scan {
+                    HWND game;
+                    std::vector<HWND> above;
+                } scan{game, {}};
+                EnumWindows(
+                    [](HWND w, LPARAM p) -> BOOL {
+                        auto* sc = reinterpret_cast<Scan*>(p);
+                        if (w == sc->game) return FALSE;
+                        if (IsWindowVisible(w) && !IsIconic(w) && !GetWindow(w, GW_OWNER)) sc->above.push_back(w);
+                        return TRUE;
+                    },
+                    reinterpret_cast<LPARAM>(&scan));
+                for (HWND w : scan.above) {
+                    std::wstring exe = exeOf(w);
+                    if (!isIntruder(exe)) continue;
+                    RECT r{};
+                    GetWindowRect(w, &r);
+                    if (r.right - r.left < 200 || r.bottom - r.top < 150) continue;  // avisos chiquitos no
+                    RECT g{}, both{};
+                    GetWindowRect(game, &g);
+                    if (!IntersectRect(&both, &r, &g)) continue;  // en otro monitor: no tapa el juego
+                    ShowWindow(w, SW_SHOWMINNOACTIVE);
+                    QueueLog("ownwave: " + Utf8(exe) + " quedo encima del juego; se minimizo");
+                }
+                continue;
+            }
+            std::wstring exe = exeOf(fg);
+            bool intruder = isIntruder(exe);
+            if (!intruder) {
+                before = fg;
+                continue;
+            }
+            if (before != game) continue;
+            ShowWindow(fg, SW_SHOWMINNOACTIVE);
+            BringToFront(game);
+            QueueLog("ownwave: " + Utf8(exe) + " se puso adelante; se minimizo y se volvio al juego");
+        }
+        LockSetForegroundWindow(LSFW_UNLOCK);
+    }).detach();
+}
+
+// Hay un proceso con ese .exe abierto ("ytm-rs").
+bool ExeRunning(const std::wstring& stem) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = Lower(fs::path(pe.szExeFile).stem().wstring()) == stem;
+    CloseHandle(snap);
+    return found;
+}
+
+// La app de musica elegida en el Setup en vez de un navegador (ytm-rs, YouTube Music...): el nombre de su .exe.
+std::wstring CustomAppStem(const Station& s) {
+    if (s.browser.empty()) return L"";
+    std::wstring stem = Lower(fs::path(s.browser).stem().wstring());
+    for (const wchar_t* b : kBrowsers)
+        if (stem == b) return L"";
+    return stem;
+}
+
+// Abre la playlist en su app o en el navegador. YouTube Music arranca solo con "watch?list=".
+void OpenPlaylist(const Station& s) {
+    if (s.playlist.empty()) return;
+    std::wstring link = s.playlist, low = Lower(link);
+    if (low.find(L"open.spotify.com/") != std::wstring::npos) {  // a la app de Spotify
+        std::wstring rest = link.substr(low.find(L"open.spotify.com/") + 17);
+        if (auto q = rest.find(L'?'); q != std::wstring::npos) rest.resize(q);
+        std::replace(rest.begin(), rest.end(), L'/', L':');
+        // Sin autoplay Spotify solo muestra la playlist y sigue sonando lo de antes.
+        link = L"spotify:" + rest + L"?autoplay=true";
+    } else if (low.find(L"music.youtube.com/playlist") != std::wstring::npos) {
+        if (auto p = low.find(L"list="); p != std::wstring::npos) link = L"https://music.youtube.com/watch?" + link.substr(p);
+    }
+    // Una app propia que no entiende enlaces de playlist (ytm-rs): si ya esta abierta no se la vuelve a
+    // lanzar (solo se pondria adelante); el mod le da play a lo que tenga. Si esta cerrada, se abre.
+    if (std::wstring stem = CustomAppStem(s); !stem.empty() && ExeRunning(stem)) {
+        QueueLog("playlist: " + Utf8(stem) + " ya esta abierto, se le da play sin abrirlo de nuevo");
+        return;
+    }
+    // En el navegador elegido en el Setup o el predeterminado (o en la app de Spotify), sin ponerse adelante.
+    KeepGameInFront(CustomAppStem(s));
+    std::error_code ec;
+    bool own = !s.browser.empty() && link.rfind(L"spotify:", 0) != 0 && fs::exists(s.browser, ec);
+    if (own)
+        ShellExecuteW(nullptr, L"open", s.browser.c_str(), (L"\"" + link + L"\"").c_str(), nullptr, SW_SHOWMINNOACTIVE);
+    else
+        ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWMINNOACTIVE);
+    QueueLog("playlist abierta: " + Utf8(link) + (own ? " con " + Utf8(s.browser) : std::string()));
+}
+
+// YouTube Music en el navegador no deja cambiar aleatorio / repetir desde Windows, pero tiene teclas
+// propias ("s" aleatorio, "r" repetir). Se le mandan a su ventana sin traerla adelante. Anda si la
+// pestana de YouTube Music es la que se ve en esa ventana (aunque este minimizada).
+// Algun navegador esta sacando sonido ahora (en el mezclador de Windows).
+bool BrowserAudioActive() {
+    try {
+        com_ptr<IMMDeviceEnumerator> en;
+        check_hresult(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(en.put())));
+        com_ptr<IMMDevice> dev;
+        check_hresult(en->GetDefaultAudioEndpoint(eRender, eConsole, dev.put()));
+        com_ptr<IAudioSessionManager2> mgr;
+        check_hresult(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, mgr.put_void()));
+        com_ptr<IAudioSessionEnumerator> sessions;
+        check_hresult(mgr->GetSessionEnumerator(sessions.put()));
+        int count = 0;
+        sessions->GetCount(&count);
+        for (int i = 0; i < count; ++i) {
+            com_ptr<IAudioSessionControl> ctl;
+            if (FAILED(sessions->GetSession(i, ctl.put()))) continue;
+            AudioSessionState state = AudioSessionStateInactive;
+            if (FAILED(ctl->GetState(&state)) || state != AudioSessionStateActive) continue;
+            auto ctl2 = ctl.try_as<IAudioSessionControl2>();
+            DWORD pid = 0;
+            if (!ctl2 || FAILED(ctl2->GetProcessId(&pid)) || pid == 0) continue;
+            HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (!h) continue;
+            wchar_t path[MAX_PATH];
+            DWORD len = MAX_PATH;
+            bool ok = QueryFullProcessImageNameW(h, 0, path, &len) != 0;
+            CloseHandle(h);
+            if (!ok) continue;
+            std::wstring exe = Lower(fs::path(std::wstring(path, len)).stem().wstring());
+            for (const wchar_t* b : kBrowsers)
+                if (exe == b) return true;
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+// Estado de la ventana de YouTube Music segun su titulo: -1 no hay, 1 sin tema ("YouTube Music - Opera"),
+// 0 con un tema puesto ("Tema - YouTube Music"). Sirve aunque el navegador no avise nada a Windows.
+int YtMusicWindowState() {
+    int state = -1;
+    EnumWindows(
+        [](HWND w, LPARAM p) -> BOOL {
+            if (!IsWindowVisible(w)) return TRUE;
+            wchar_t title[512];
+            if (!GetWindowTextW(w, title, 512)) return TRUE;
+            if (!wcsstr(title, L"YouTube Music")) return TRUE;
+            int* st = reinterpret_cast<int*>(p);
+            int now = wcsncmp(title, L"YouTube Music", 13) == 0 ? 1 : 0;
+            if (*st != 0) *st = now;  // si alguna ventana tiene un tema, gana
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&state));
+    return state;
+}
+
+bool SendYtMusicKey(wchar_t ch) {
+    struct Find {
+        HWND w = nullptr;
+    } f;
+    EnumWindows(
+        [](HWND w, LPARAM p) -> BOOL {
+            wchar_t title[512];
+            if (!IsWindowVisible(w) || !GetWindowTextW(w, title, 512)) return TRUE;
+            if (!wcsstr(title, L"YouTube Music")) return TRUE;
+            reinterpret_cast<Find*>(p)->w = w;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&f));
+    if (!f.w) return false;
+    // La pestana que se ve: al cerrar pestanas quedan otras piezas ocultas que ya no reciben teclas.
+    HWND target = nullptr;
+    for (HWND tab = FindWindowExW(f.w, nullptr, L"Chrome_RenderWidgetHostHWND", nullptr); tab;
+         tab = FindWindowExW(f.w, tab, L"Chrome_RenderWidgetHostHWND", nullptr))
+        if (IsWindowVisible(tab)) target = tab;
+    if (!target) target = f.w;
+    UINT vk = static_cast<UINT>(towupper(ch));
+    UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    LPARAM down = 1 | (static_cast<LPARAM>(scan) << 16);
+    LPARAM up = down | (1LL << 30) | (1LL << 31);
+    PostMessageW(target, WM_KEYDOWN, vk, down);
+    PostMessageW(target, WM_CHAR, ch, down);
+    PostMessageW(target, WM_KEYUP, vk, up);
+    QueueLog(std::string("tecla '") + static_cast<char>(ch) + "' mandada a YouTube Music");
+    return true;
+}
+
+// ------------------------------------------------------------------ reproduccion local
+
+class LocalPlayer {
+public:
+    void Start(const Station& s) {
+        Stop();
+        files_ = s.files;
+        if (g_shuffle) {
+            std::mt19937 rng(static_cast<unsigned>(GetTickCount64()));
+            std::shuffle(files_.begin(), files_.end(), rng);
+        } else {
+            std::sort(files_.begin(), files_.end());
+        }
+        if (files_.empty()) return;
+        player_ = MediaPlayer();
+        player_.AudioCategory(MediaPlayerAudioCategory::GameMedia);
+        player_.CommandManager().IsEnabled(false);
+        player_.MediaEnded([this](auto&&, auto&&) { ended_ = true; });
+        player_.MediaFailed([this](auto&&, MediaPlayerFailedEventArgs const& e) {
+            QueueLog("no se pudo reproducir: " + Utf8(std::wstring(e.ErrorMessage())));
+            failed_ = true;
+            ended_ = true;
+        });
+        lastVolume_ = -1;
+        Load(0);
+    }
+
+    // Devuelve true si cambio el tema (para mostrar la tarjeta).
+    bool Tick(bool want, int next, int prev) {
+        if (!player_ || files_.empty()) return false;
+        if (int v = g_volume.load(); v != lastVolume_) {
+            lastVolume_ = v;
+            player_.Volume(v / 100.0);
+        }
+        size_t n = files_.size();
+        bool changed = false;
+        bool ended = ended_.exchange(false), failed = failed_.exchange(false);
+        if (ended && !failed && g_repeat == 2 && next == 0 && prev == 0) {  // repetir el tema
+            Load(index_);
+            if (want) player_.Play();
+        } else if (ended || next > 0) {
+            Load((index_ + std::max(next, 1)) % n);
+            changed = true;
+        } else if (prev > 0) {
+            Load((index_ + n - (prev % n)) % n);
+            changed = true;
+        }
+        if (changed && want) player_.Play();
+        if (want && !playing_) {
+            player_.Play();
+            playing_ = true;
+        } else if (!want && playing_) {
+            player_.Pause();
+            playing_ = false;
+        }
+        return changed;
+    }
+
+    // Cambia el orden sin cortar el tema que suena: queda primero y el resto se mezcla u ordena.
+    void SetShuffle(bool on) {
+        if (files_.empty()) return;
+        fs::path cur = files_[index_];
+        files_.erase(files_.begin() + static_cast<std::ptrdiff_t>(index_));
+        if (on) {
+            std::mt19937 rng(static_cast<unsigned>(GetTickCount64()));
+            std::shuffle(files_.begin(), files_.end(), rng);
+        } else {
+            std::sort(files_.begin(), files_.end());
+        }
+        files_.insert(files_.begin(), cur);
+        index_ = 0;
+    }
+
+    void Stop() {
+        if (player_) player_.Close();
+        player_ = nullptr;
+        playing_ = false;
+        files_.clear();
+    }
+
+    std::wstring Title() const { return files_.empty() ? L"" : files_[index_].stem().wstring(); }
+
+    // Segundos: por donde va y cuanto dura el tema (dur 0 = no se sabe todavia).
+    void Progress(double& pos, double& dur) const {
+        pos = dur = 0;
+        if (!player_) return;
+        try {
+            auto ps = player_.PlaybackSession();
+            pos = std::chrono::duration<double>(ps.Position()).count();
+            dur = std::chrono::duration<double>(ps.NaturalDuration()).count();
+        } catch (...) {
+        }
+    }
+    fs::path Current() const { return files_.empty() ? fs::path() : files_[index_]; }
+
+private:
+    void Load(size_t i) {
+        index_ = i;
+        try {
+            auto file = StorageFile::GetFileFromPathAsync(files_[i].wstring()).get();
+            player_.Source(MediaSource::CreateFromStorageFile(file));
+        } catch (hresult_error const& e) {
+            QueueLog("no se pudo abrir " + Utf8(files_[i].filename().wstring()) + ": " + Utf8(std::wstring(e.message())));
+            ended_ = true;
+        }
+    }
+
+    std::vector<fs::path> files_;
+    size_t index_ = 0;
+    MediaPlayer player_{nullptr};
+    std::atomic<bool> ended_{false};
+    std::atomic<bool> failed_{false};
+    bool playing_ = false;
+    int lastVolume_ = -1;
+};
+
+// ------------------------------------------------------------------ control de apps
+
+class AppRemote {
+public:
+    void Start(std::wstring match) {
+        match_ = Lower(std::move(match));
+        wasWanted_ = false;
+        warned_ = false;
+        lastTitle_.clear();
+        if (manager_) return;
+        try {
+            manager_ = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+        } catch (hresult_error const& e) {
+            QueueLog("no se pudo abrir el control multimedia de Windows: " + Utf8(std::wstring(e.message())));
+        }
+    }
+
+    // Segundos por donde va el tema y cuanto dura, segun la app (0 si no lo informa).
+    void Progress(double& pos, double& dur) {
+        pos = dur = 0;
+        auto session = FindSession();
+        if (!session) return;
+        try {
+            auto tl = session.GetTimelineProperties();
+            pos = std::chrono::duration<double>(tl.Position()).count();
+            dur = std::chrono::duration<double>(tl.EndTime() - tl.StartTime()).count();
+            auto pb = session.GetPlaybackInfo();
+            if (pb.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) {
+                // La app avisa la posicion de vez en cuando: sumar lo que paso desde el ultimo aviso.
+                double since = std::chrono::duration<double>(winrt::clock::now() - tl.LastUpdatedTime()).count();
+                if (since > 0 && since < 3600) pos += since;
+            }
+            if (dur > 0) pos = std::min(pos, dur);
+        } catch (...) {
+        }
+    }
+
+    // Devuelve true si cambio el tema; deja titulo, artista y tapa en title / artist / thumb.
+    bool Tick(bool want, int next, int prev, std::wstring& title, std::wstring& artist, card::Image* thumb) {
+        if (!manager_) return false;
+        auto session = FindSession();
+        if (!session) {
+            if (want && !warned_) {
+                std::wstring l = AppLabel(match_);
+                Help(T("OwnWave: abri ", "OwnWave: open ") + (l.empty() ? std::string(T("tu app de musica", "your music app")) : Utf8(l)) + T(" y pone algo", " and play something"));
+                warned_ = true;
+            }
+            return false;
+        }
+        warned_ = false;
+        bool changed = false;
+        try {
+            if (want && !wasWanted_) session.TryPlayAsync().get();
+            if (!want && wasWanted_) session.TryPauseAsync().get();
+            for (int i = 0; i < next; ++i) session.TrySkipNextAsync().get();
+            for (int i = 0; i < prev; ++i) session.TrySkipPreviousAsync().get();
+            if (want && GetTickCount64() - lastCheck_ > 1500) {
+                lastCheck_ = GetTickCount64();
+                auto props = session.TryGetMediaPropertiesAsync().get();
+                std::wstring t = std::wstring(props.Artist());
+                t += t.empty() ? L"" : L" - ";
+                t += std::wstring(props.Title());
+                if (t != lastTitle_) {
+                    lastTitle_ = t;
+                    title = std::wstring(props.Title());
+                    artist = std::wstring(props.Artist());
+                    changed = true;
+                    if (thumb && props.Thumbnail()) *thumb = Decode(props.Thumbnail().OpenReadAsync().get());
+                }
+            }
+        } catch (hresult_error const& e) {
+            QueueLog("error controlando la app: " + Utf8(std::wstring(e.message())));
+        }
+        wasWanted_ = want;
+        return changed;
+    }
+
+    // Le da play a la app si existe y no esta sonando. false si todavia no aparecio.
+    bool PlayIfPaused() {
+        auto session = FindSession();
+        if (!session) return false;
+        try {
+            if (session.GetPlaybackInfo().PlaybackStatus() != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                session.TryPlayAsync().get();
+        } catch (...) {
+        }
+        return true;
+    }
+
+    // Lo que dice la app: si suena, aleatorio y repetir (0 no, 1 lista, 2 tema). false si no hay app.
+    bool State(bool& playing, bool& shuffle, int& repeat) {
+        auto session = FindSession();
+        if (!session) return false;
+        try {
+            auto pb = session.GetPlaybackInfo();
+            playing = pb.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+            if (auto sh = pb.IsShuffleActive()) shuffle = sh.Value();
+            if (auto rp = pb.AutoRepeatMode())
+                repeat = rp.Value() == MediaPlaybackAutoRepeatMode::Track ? 2 : rp.Value() == MediaPlaybackAutoRepeatMode::List ? 1 : 0;
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    // Prende / apaga aleatorio en la app. Devuelve false si la app no lo permite.
+    bool ToggleShuffle(bool known, bool& now) {
+        auto session = FindSession();
+        if (!session) return false;
+        try {
+            auto pb = session.GetPlaybackInfo();
+            if (!pb.Controls().IsShuffleEnabled()) return false;
+            now = !known;
+            return session.TryChangeShuffleActiveAsync(now).get();
+        } catch (...) {
+            return false;
+        }
+    }
+
+    // Deja el aleatorio / repetir como se pide (para deshacer un cambio que la app hizo por su cuenta).
+    void ForceShuffle(bool on) {
+        if (auto session = FindSession()) {
+            try {
+                session.TryChangeShuffleActiveAsync(on).get();
+            } catch (...) {
+            }
+        }
+    }
+    void ForceRepeat(int r) {
+        if (auto session = FindSession()) {
+            try {
+                session.TryChangeAutoRepeatModeAsync(r == 2   ? MediaPlaybackAutoRepeatMode::Track
+                                                     : r == 1 ? MediaPlaybackAutoRepeatMode::List
+                                                              : MediaPlaybackAutoRepeatMode::None)
+                    .get();
+            } catch (...) {
+            }
+        }
+    }
+
+    // Repetir: no -> lista -> tema -> no (como Spotify). Devuelve false si la app no lo permite.
+    bool CycleRepeat(int known, int& now) {
+        auto session = FindSession();
+        if (!session) return false;
+        try {
+            auto pb = session.GetPlaybackInfo();
+            if (!pb.Controls().IsRepeatEnabled()) return false;
+            auto mode = known == 2 ? MediaPlaybackAutoRepeatMode::Track
+                        : known == 1 ? MediaPlaybackAutoRepeatMode::List : MediaPlaybackAutoRepeatMode::None;
+            auto next = mode == MediaPlaybackAutoRepeatMode::None   ? MediaPlaybackAutoRepeatMode::List
+                        : mode == MediaPlaybackAutoRepeatMode::List ? MediaPlaybackAutoRepeatMode::Track
+                                                                     : MediaPlaybackAutoRepeatMode::None;
+            now = next == MediaPlaybackAutoRepeatMode::Track ? 2 : next == MediaPlaybackAutoRepeatMode::List ? 1 : 0;
+            return session.TryChangeAutoRepeatModeAsync(next).get();
+        } catch (...) {
+            return false;
+        }
+    }
+
+    const std::wstring& Match() const { return match_; }
+
+    // El .exe de la app que se esta controlando (para el volumen). Vacio si no hay ninguna.
+    std::wstring FoundExe() {
+        if (auto s = FindSession()) {
+            try {
+                return ExeOfAppId(std::wstring(s.SourceAppUserModelId()));
+            } catch (...) {
+            }
+        }
+        return L"";
+    }
+
+    // "Spotify" / "YouTube Music": la app elegida o, si es "cualquiera", la que esta sonando. Vacio si no se sabe.
+    std::wstring Label() {
+        if (auto l = AppLabel(match_); !l.empty()) return l;
+        if (auto s = FindSession()) {
+            try {
+                return AppLabel(std::wstring(s.SourceAppUserModelId()));
+            } catch (...) {
+            }
+        }
+        return L"";
+    }
+
+    void ForgetTitle() {
+        lastTitle_.clear();
+        lastCheck_ = 0;
+    }
+
+    void Stop() {
+        if (wasWanted_) {
+            if (auto s = FindSession()) {
+                try {
+                    s.TryPauseAsync().get();
+                } catch (...) {
+                }
+            }
+        }
+        wasWanted_ = false;
+    }
+
+private:
+    GlobalSystemMediaTransportControlsSession FindSession() {
+        if (!manager_) return nullptr;
+        GlobalSystemMediaTransportControlsSession other{nullptr}, otherPlaying{nullptr};
+        const bool browser = IsBrowserMatch(match_);
+        for (auto const& s : manager_.GetSessions()) {
+            std::wstring id = Lower(std::wstring(s.SourceAppUserModelId()));
+            if (match_.empty() || id.find(match_) != std::wstring::npos) return s;
+            // Pediste Chrome pero el enlace se abrio en Edge (o al reves): sirve igual.
+            const std::wstring exe = ExeOfAppId(id);
+            if (browser && !exe.empty() && exe != L"spotify") {
+                if (!other) other = s;
+                try {
+                    if (!otherPlaying && s.GetPlaybackInfo().PlaybackStatus() ==
+                                             GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                        otherPlaying = s;
+                } catch (...) {
+                }
+            }
+        }
+        return otherPlaying ? otherPlaying : other;
+    }
+
+    GlobalSystemMediaTransportControlsSessionManager manager_{nullptr};
+    std::wstring match_;
+    bool wasWanted_ = false;
+    bool warned_ = false;
+    ULONGLONG lastCheck_ = 0;
+    std::wstring lastTitle_;
+};
+
+// ------------------------------------------------------------------ hilo de audio
+
+void PublishRadios(const std::vector<Station>& st) {
+    std::vector<std::string> names;
+    for (const auto& s : st) {
+        std::wstring label = s.builtinApp ? AppLabel(AppName()) : L"";  // la radio de la app: "Spotify"...
+        names.push_back(Utf8(label.empty() ? s.name : label));
+    }
+    {
+        std::lock_guard lock(g_msgMutex);
+        g_radioNames = std::move(names);
+    }
+    ++g_radiosVersion;
+}
+
+void AudioThread() {
+    init_apartment(apartment_type::multi_threaded);
+    LocalPlayer local;
+    AppRemote app;
+    std::vector<Station> stations = ScanStations();
+    int current = 0;
+    {
+        std::lock_guard lock(g_lastRadioMutex);
+        for (size_t i = 0; i < stations.size(); ++i)
+            if (stations[i].name == g_lastRadio) current = static_cast<int>(i);
+    }
+    QueueLog("radios: " + std::to_string(stations.size()) + " en " + Utf8(g_radiosDir));
+    PublishRadios(stations);
+
+    bool started = false;
+    bool openedPlaylist = false;
+    ULONGLONG ytKickAt = 0;  // YouTube Music en el navegador: cuando revisar si arranco solo
+    int ytKicks = 0;
+    bool wasWant = false;
+    card::Image logo;      // caratula de la radio actual (si tiene)
+    std::wstring builtinMatch = AppName();
+
+    // Al elegir la radio se ve su portada; el tema (con su tapa) se muestra cuando esa tarjeta termina.
+    ULONGLONG holdUntil = 0;       // hasta cuando se ve la tarjeta de la radio
+    ULONGLONG cardUntil = 0;       // hasta cuando se ve la tarjeta actual (para la barra de progreso)
+    ULONGLONG nextRefresh = 0;
+    bool cardIsTrack = false;
+    bool trackPending = false;
+    card::Content pending;
+    int lastStyle = g_cardStyle, lastSize = g_cardSize;
+    bool lastImage = g_cardImage;
+    bool lastPinned = g_pinned;
+    ULONGLONG nextState = 0;
+    bool checkCtl = false;    // revisar que la app no haya cambiado el otro boton
+    Controls expected;
+
+    auto cardSeconds = [] { return static_cast<ULONGLONG>(g_cardSeconds.load()) * 1000; };
+
+    // Nombre que se muestra: el de la carpeta, o el de la app (Spotify, YouTube Music) en la radio de la app.
+    auto shownName = [&](const Station& s) {
+        if (!s.builtinApp) return s.name;
+        std::wstring l = app.Label();
+        if (l.empty()) l = AppLabel(AppName());
+        return l.empty() ? s.name : l;
+    };
+    // Para los avisos: "Spotify", "YouTube Music" o "la app".
+    auto appWord = [&] {
+        std::wstring l = app.Label();
+        return l.empty() ? std::string(T("la app", "the app")) : Utf8(l);
+    };
+
+    // Tarjeta del tema. Si todavia se ve la de la radio, queda esperando.
+    auto showTrack = [&](const Station& s, card::Image img, const std::wstring& title, const std::wstring& artist) {
+        card::Content c;
+        c.kicker = Upper(shownName(s));
+        c.title = title;
+        c.subtitle = artist;
+        c.cover = (s.logoOnly || img.id == 0) ? logo : std::move(img);  // sin tapa: la portada de la radio
+        c.progress = 0;
+        if (GetTickCount64() < holdUntil) {
+            pending = std::move(c);
+            trackPending = true;
+            return;
+        }
+        RenderCard(std::move(c), true);
+        cardIsTrack = true;
+        cardUntil = GetTickCount64() + cardSeconds();
+        nextRefresh = 0;  // la barra se completa enseguida
+    };
+
+    auto localTrack = [&](const Station& s) {
+        std::wstring title, artist;
+        TrackTags(local.Current(), title, artist);
+        showTrack(s, s.logoOnly ? card::Image{} : ImageFromTrack(local.Current()), title, artist);
+    };
+
+    // Tarjeta de la radio, con su portada. Despues aparece el tema.
+    auto announceStation = [&](const Station& s) {
+        card::Content c;
+        c.kicker = L"RADIO CUSTOM";
+        c.title = shownName(s);
+        if (s.builtinApp) c.subtitle = shownName(s) == s.name ? T(L"Lo que suena en tu app de musica", L"What's playing in your music app") : T(L"Lo que suena en ", L"What's playing in ") + shownName(s);
+        else if (s.app) c.subtitle = Lower(s.appMatch).find(L"spotify") != std::wstring::npos ? T(L"Playlist de Spotify", L"Spotify playlist")
+                                                                                             : T(L"Playlist de YouTube Music", L"YouTube Music playlist");
+        else c.subtitle = std::to_wstring(s.files.size()) + (s.files.size() == 1 ? T(L" tema", L" song") : T(L" temas", L" songs"));
+        c.cover = logo;
+        RenderCard(std::move(c), true);
+        cardIsTrack = false;
+        cardUntil = GetTickCount64() + cardSeconds();
+        holdUntil = logo.id ? cardUntil : GetTickCount64() + 2500;  // sin portada, la de la radio dura menos
+        trackPending = false;
+        if (!s.app) localTrack(s);  // queda esperando a que termine la de la radio
+    };
+
+    auto startStation = [&](bool announce) {
+        local.Stop();
+        app.Stop();
+        Station& s = stations[static_cast<size_t>(current)];
+        openedPlaylist = false;
+        ytKickAt = 0;
+        g_paused = false;  // radio nueva: suena
+        checkCtl = false;
+        if (s.app && !s.playlist.empty() && s.logo.empty()) s.logo = FetchPlaylistLogo(s);
+        logo = s.logo.empty() ? card::Image{} : ImageFromFile(s.logo);
+        if (s.app) {
+            builtinMatch = AppName();
+            app.Start(s.builtinApp ? builtinMatch : !CustomAppStem(s).empty() ? CustomAppStem(s) : s.appMatch);
+        } else {
+            local.Start(s);
+        }
+        g_radioIndex = current;
+        {
+            std::lock_guard lock(g_lastRadioMutex);
+            g_lastRadio = s.name;
+        }
+        g_saveSoon = true;
+        PublishRadios(stations);  // la radio de la app lleva el nombre de la app elegida
+        QueueLog("radio: " + Utf8(s.name));
+        if (announce) announceStation(s);
+    };
+
+    for (;;) {
+        if (g_rescan.exchange(false)) {
+            std::wstring name = stations[static_cast<size_t>(current)].name;
+            stations = ScanStations();
+            current = 0;
+            for (size_t i = 0; i < stations.size(); ++i)
+                if (stations[i].name == name) current = static_cast<int>(i);
+            PublishRadios(stations);
+            QueueLog("radios: " + std::to_string(stations.size()));
+            Help("OwnWave: " + std::to_string(stations.size()) + " radios");
+            started = false;
+        }
+        int n = static_cast<int>(stations.size());
+        bool switchRadio = false;
+        if (int pick = g_radioPick.exchange(-1); pick >= 0 && pick < n && pick != current) {
+            current = pick;
+            switchRadio = true;
+        }
+        if (int step = g_radioStep.exchange(0); step != 0 && n == 1) {
+            Help(T("OwnWave: hay una sola radio (agrega carpetas en la carpeta de radios)", "OwnWave: there's only one radio (add folders to the radios folder)"));
+        } else if (step != 0) {
+            current = ((current + step) % n + n) % n;
+            switchRadio = true;
+        }
+        bool reshuffle = g_reshuffle.exchange(false);  // menu: orden aleatorio, sin cortar el tema
+        Station& s = stations[static_cast<size_t>(current)];
+        if (s.builtinApp && AppName() != builtinMatch) switchRadio = true;  // cambio la app en el menu
+        if (!started || switchRadio) {
+            startStation(started);  // la primera vez no se anuncia: se anuncia al subir al auto
+            started = true;
+        }
+
+        bool want = g_enabled.load() && g_wantPlay.load() && !g_paused.load();
+        int next = g_nextRequests.exchange(0);
+        int prev = g_prevRequests.exchange(0);
+        Station& cur = stations[static_cast<size_t>(current)];
+        g_curIsApp = cur.app;
+        if (cur.app) {
+            if (want && !openedPlaylist && !cur.playlist.empty()) {
+                OpenPlaylist(cur);
+                openedPlaylist = true;
+                if (Lower(cur.playlist).find(L"youtube") != std::wstring::npos || !CustomAppStem(cur).empty()) {
+                    ytKickAt = GetTickCount64() + 8000;
+                    ytKicks = 0;
+                }
+            }
+            // Algunos navegadores (Opera GX...) no dejan que la playlist arranque sola: si a los segundos no
+            // suena nada, se le da play con la tecla de YouTube Music (espacio), sin traer la ventana.
+            if (ytKickAt && GetTickCount64() >= ytKickAt) {
+                if (!CustomAppStem(cur).empty()) {  // app propia: play por el control de Windows cuando cargo la playlist
+                    bool playing = false, sh = false;
+                    int rp = 0;
+                    if ((app.State(playing, sh, rp) && playing) || ytKicks >= 3 || !want) {
+                        ytKickAt = 0;
+                    } else {
+                        if (app.PlayIfPaused()) QueueLog("la app no arranco sola: se le dio play");
+                        ++ytKicks;
+                        ytKickAt = GetTickCount64() + 4000;
+                    }
+                } else {
+                // No se mira el sonido del navegador: Opera GX tiene sonidos propios y parece que suena.
+                bool playing = false, sh = false;
+                int rp = 0;
+                bool known = app.State(playing, sh, rp);
+                int win = YtMusicWindowState();
+                if (!want || (known && playing) || win == 0 || ytKicks >= 4) {
+                    QueueLog(std::string("YouTube Music: revision terminada (") + (!want ? "radio en pausa" : (known && playing) ? "ya suena" : win == 0 ? "ya tiene un tema" : "no arranco") + ")");
+                    ytKickAt = 0;
+                } else if (win == 1 && SendYtMusicKey(L' ')) {
+                    ++ytKicks;
+                    ytKickAt = GetTickCount64() + 5000;
+                    QueueLog("YouTube Music no arranco solo: se le dio play");
+                } else {
+                    ++ytKicks;
+                    ytKickAt = GetTickCount64() + 3000;  // la pagina todavia no cargo
+                }
+                }  // navegador
+            }
+            std::wstring title, artist;
+            card::Image thumb;
+            if (app.Tick(want, next, prev, title, artist, cur.logoOnly ? nullptr : &thumb))
+                showTrack(cur, std::move(thumb), title, artist);
+        } else {
+            if (reshuffle) local.SetShuffle(g_shuffle);
+            if (local.Tick(want, next, prev)) localTrack(cur);
+        }
+        if (want && !wasWant) {  // al subir al auto: el tema que suena (la portada es solo al elegir la radio)
+            if (cur.app)
+                app.ForgetTitle();  // la app vuelve a mandar el tema y su tapa
+            else
+                localTrack(cur);
+        }
+        ULONGLONG now = GetTickCount64();
+        if (trackPending && now >= holdUntil) {
+            trackPending = false;
+            card::Content c = std::move(pending);
+            RenderCard(std::move(c), true);
+            cardIsTrack = true;
+            cardUntil = now + cardSeconds();
+            nextRefresh = 0;
+        }
+
+        // Vista previa pedida en el menu: la ultima tarjeta (o la de la radio si no hubo ninguna).
+        if (g_cardTest.exchange(false)) {
+            card::Content c = g_lastCard;
+            if (c.title.empty()) {
+                c.kicker = L"RADIO CUSTOM";
+                c.title = shownName(cur);
+                c.subtitle = T(L"Vista previa", L"Preview");
+                c.cover = logo;
+            }
+            g_cardTestShow = true;
+            RenderCard(std::move(c), true);
+            cardUntil = now + cardSeconds();
+        }
+
+        // Volumen de la app (Spotify, YouTube Music...) en el mezclador de Windows.
+        if (int step = g_appVolumeStep.exchange(0); step != 0) {
+            std::wstring match = cur.app ? app.Match() : L"";
+            if (cur.app) {  // la app que de verdad suena (con "cualquiera", o un navegador que no es el pedido)
+                std::wstring found = app.FoundExe();
+                if (!found.empty() && (match.empty() || IsBrowserMatch(match))) match = found;
+            }
+            int v =match.empty() ? -1 : StepAppVolume(match, step);
+            if (v >= 0) Help(T("~b~OwnWave~s~: volumen de ", "~b~OwnWave~s~: volume of ") + appWord() + " " + std::to_string(v));
+            else if (cur.app) Help("OwnWave: " + appWord() + T(" no esta sonando (o elegi una app en el menu)", " isn't playing (or choose an app in the menu)"));
+        }
+
+        // Aleatorio y repetir (teclas o menu): en la app de musica o en la radio local.
+        auto ytWeb = [&] { return IsBrowserMatch(app.Match()) || IsBrowserMatch(app.FoundExe()); };
+        Controls before = g_ctl;
+        bool ctlChanged = false;
+        if (g_shuffleToggle.exchange(0) != 0) {
+            if (cur.app) {
+                bool on = false;
+                if (app.ToggleShuffle(g_ctl.shuffle, on)) {
+                    g_ctl.shuffle = on;
+                    Help(on ? T("~b~OwnWave~s~: aleatorio prendido", "~b~OwnWave~s~: shuffle on") : T("~b~OwnWave~s~: aleatorio apagado", "~b~OwnWave~s~: shuffle off"));
+                } else {
+                    if (ytWeb() && SendYtMusicKey(L's')) {
+                        g_ctl.shuffle = !g_ctl.shuffle;
+                        Help(g_ctl.shuffle ? T("~b~OwnWave~s~: aleatorio prendido", "~b~OwnWave~s~: shuffle on") : T("~b~OwnWave~s~: aleatorio apagado", "~b~OwnWave~s~: shuffle off"));
+                    } else
+                        Help("OwnWave: " + appWord() + T(" no deja cambiar el aleatorio desde afuera", " doesn't allow changing shuffle from outside"));
+                }
+            } else {
+                g_shuffle = !g_shuffle.load();
+                local.SetShuffle(g_shuffle);
+                g_saveSoon = true;
+                Help(g_shuffle ? T("~b~OwnWave~s~: aleatorio prendido", "~b~OwnWave~s~: shuffle on") : T("~b~OwnWave~s~: aleatorio apagado", "~b~OwnWave~s~: shuffle off"));
+            }
+            ctlChanged = true;
+        }
+        if (g_repeatToggle.exchange(0) != 0) {
+            if (cur.app) {
+                int r = 0;
+                if (app.CycleRepeat(g_ctl.repeat, r)) {
+                    g_ctl.repeat = r;
+                    Help(r == 2 ? T("~b~OwnWave~s~: repetir el tema", "~b~OwnWave~s~: repeat song") : r == 1 ? T("~b~OwnWave~s~: repetir la lista", "~b~OwnWave~s~: repeat list")
+                                                                               : T("~b~OwnWave~s~: sin repetir", "~b~OwnWave~s~: no repeat"));
+                } else {
+                    if (ytWeb() && SendYtMusicKey(L'r')) {  // YouTube Music: no -> lista -> tema
+                        g_ctl.repeat = (g_ctl.repeat + 1) % 3;
+                        r = g_ctl.repeat;
+                        Help(r == 2 ? T("~b~OwnWave~s~: repetir el tema", "~b~OwnWave~s~: repeat song") : r == 1 ? T("~b~OwnWave~s~: repetir la lista", "~b~OwnWave~s~: repeat list") : T("~b~OwnWave~s~: sin repetir", "~b~OwnWave~s~: no repeat"));
+                    } else
+                        Help("OwnWave: " + appWord() + T(" no deja cambiar repetir desde afuera", " doesn't allow changing repeat from outside"));
+                }
+            } else {
+                g_repeat = g_repeat == 2 ? 1 : 2;
+                g_saveSoon = true;
+                Help(g_repeat == 2 ? T("~b~OwnWave~s~: repetir el tema", "~b~OwnWave~s~: repeat song") : T("~b~OwnWave~s~: repetir la lista", "~b~OwnWave~s~: repeat list"));
+            }
+            ctlChanged = true;
+        }
+        // Spotify a veces cambia el otro boton (repetir prende el aleatorio): un rato despues se revisa
+        // y se deja como estaba. Mientras tanto no se lee el estado (la app lo informa tarde).
+        if (cur.app && ctlChanged) {
+            checkCtl = true;
+            expected = g_ctl;
+            nextState = now + 1500;
+        }
+        if (cur.app && checkCtl && now >= nextState) {
+            checkCtl = false;
+            Controls real = expected;
+            if (app.State(real.playing, real.shuffle, real.repeat)) {
+                if (real.shuffle != expected.shuffle) {
+                    app.ForceShuffle(expected.shuffle);
+                    QueueLog("la app cambio el aleatorio sola: se vuelve a dejar como estaba");
+                }
+                if (real.repeat != expected.repeat) app.ForceRepeat(expected.repeat);
+            }
+            nextState = now + 1500;
+        }
+        // Estado de los controles: el de la app (una vez por segundo) o el de la radio local.
+        {
+            Controls ctl = g_ctl;
+            if (cur.app) {
+                if (now >= nextState && !checkCtl) {
+                    nextState = now + 1000;
+                    app.State(ctl.playing, ctl.shuffle, ctl.repeat);
+                }
+            } else {
+                ctl = {want, g_shuffle.load(), g_repeat.load()};
+            }
+            if (ctl.playing != g_ctl.playing || ctl.shuffle != g_ctl.shuffle || ctl.repeat != g_ctl.repeat) ctlChanged = true;
+            g_ctl = ctl;
+        }
+
+        // Mientras se ve la tarjeta del tema: barra de progreso al dia, una vez por segundo.
+        // Si cambia el estilo, el tamano o la caratula en el menu, se vuelve a armar.
+        bool look = g_cardStyle != lastStyle || g_cardSize != lastSize || g_cardImage != lastImage ||
+                    g_pinned != lastPinned || ctlChanged;
+        bool shown = now < cardUntil || (g_pinned && g_wantPlay);  // reproductor fijo: siempre al dia
+        if (look) {
+            lastStyle = g_cardStyle;
+            lastSize = g_cardSize;
+            lastImage = g_cardImage;
+            lastPinned = g_pinned;
+        }
+        if ((cardIsTrack && shown && now >= nextRefresh) || (look && shown)) {
+            nextRefresh = now + 1000;
+            double pos = 0, dur = 0;
+            if (cur.app) app.Progress(pos, dur);
+            else local.Progress(pos, dur);
+            card::Content c = g_lastCard;
+            if (c.title.empty()) {  // todavia no hubo tarjeta: la de la radio
+                c.kicker = L"RADIO CUSTOM";
+                c.title = shownName(cur);
+                c.cover = logo;
+            }
+            if (cardIsTrack && dur > 1) {
+                c.progress = static_cast<float>(pos / dur);
+                c.time = Clock(pos) + L" / " + Clock(dur);
+            } else if (cardIsTrack) {
+                c.progress = -1;  // la app no informa la duracion: sin barra
+                c.time.clear();
+            }
+            RenderCard(std::move(c), false);
+        }
+        wasWant = want;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+// ------------------------------------------------------------------ teclado
+
+void PushMenu(shvi::ui::Action a) {
+    std::lock_guard lock(g_msgMutex);
+    if (g_menuInput.size() < 64) g_menuInput.push_back(a);
+}
+
+shvi::ui::Action NavAction(UINT vk) {
+    using shvi::ui::Action;
+    switch (vk) {
+    case VK_UP: case VK_NUMPAD8: return Action::Up;
+    case VK_DOWN: case VK_NUMPAD2: return Action::Down;
+    case VK_LEFT: case VK_NUMPAD4: return Action::Left;
+    case VK_RIGHT: case VK_NUMPAD6: return Action::Right;
+    case VK_RETURN: case VK_NUMPAD5: return Action::Select;
+    case VK_BACK: case VK_NUMPAD0: return Action::Back;
+    default: return Action::None;
+    }
+}
+
+void ChangeVolume(int step) {
+    if (g_curIsApp) {  // Spotify / YouTube Music: se cambia el volumen de la app en Windows
+        g_appVolumeStep += step > 0 ? 1 : -1;
+        return;
+    }
+    g_volume = std::clamp(g_volume.load() + step, 0, 100);
+    g_saveSoon = true;
+    Help(T("~b~OwnWave~s~: volumen ", "~b~OwnWave~s~: volume ") + std::to_string(g_volume.load()));
+}
+
+void TogglePause() {
+    g_paused = !g_paused.load();
+    Help(g_paused ? T("~b~OwnWave~s~: pausa", "~b~OwnWave~s~: paused") : "~b~OwnWave~s~: play");
+}
+
+void OnKey(uint32_t vk, int isDown, void*) {
+    if (!isDown || vk == 0) return;
+    // Con el menu abierto el teclado numerico navega (8/2/4/6, 5 elige, 0 vuelve) antes que las teclas del mod.
+    if (g_menuOpen) {
+        if (auto a = NavAction(vk); a != shvi::ui::Action::None) {
+            PushMenu(a);
+            return;
+        }
+    }
+    if (vk == g_keys[kMenu]) {
+        PushMenu(shvi::ui::Action::Open);
+        return;
+    }
+    if (vk == g_keys[kToggle]) {
+        g_enabled = !g_enabled.load();
+        g_saveSoon = true;
+        Help(g_enabled ? T("~b~OwnWave~s~: ENCENDIDA", "~b~OwnWave~s~: ON") : T("~b~OwnWave~s~: APAGADA", "~b~OwnWave~s~: OFF"));
+    } else if (vk == g_keys[kNextRadio]) {
+        ++g_radioStep;
+    } else if (vk == g_keys[kPrevRadio]) {
+        --g_radioStep;
+    } else if (vk == g_keys[kNextTrack] && g_enabled) {
+        ++g_nextRequests;
+    } else if (vk == g_keys[kPrevTrack] && g_enabled) {
+        ++g_prevRequests;
+    } else if (vk == g_keys[kPin]) {
+        g_pinned = !g_pinned.load();
+        g_saveSoon = true;
+        Help(g_pinned ? T("~b~OwnWave~s~: reproductor fijo en pantalla", "~b~OwnWave~s~: player pinned on screen") : T("~b~OwnWave~s~: reproductor oculto", "~b~OwnWave~s~: player hidden"));
+    } else if (vk == g_keys[kPlayPause] && g_enabled) {
+        TogglePause();
+    } else if (vk == g_keys[kRepeat] && g_enabled) {
+        ++g_repeatToggle;
+    } else if (vk == g_keys[kShuffle] && g_enabled) {
+        ++g_shuffleToggle;
+    } else if (vk == g_keys[kVolUp]) {
+        ChangeVolume(+5);
+    } else if (vk == g_keys[kVolDown]) {
+        ChangeVolume(-5);
+    }
+}
+
+// ------------------------------------------------------------------ juego, menu y tarjeta
+
+bool HasNatives() {
+    const char* need[] = {"PLAYER_PED_ID", "IS_PED_IN_ANY_VEHICLE", "GET_PLAYER_RADIO_STATION_INDEX"};
+    bool ok = true;
+    for (const char* n : need) {
+        if (!shvi::native_exists(n)) {
+            shvi::api()->log((std::string("ownwave: falta el native ") + n).c_str());
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+void ShowHelp(const std::string& text) {
+    const shvi_api* a = shvi::api();
+    static uint64_t lastHelp = 0;
+    if (SHVI_API_HAS(a, hud_help_clear)) {
+        if (lastHelp) a->hud_help_clear(lastHelp);
+        uint64_t id = 0;
+        if (a->hud_help_show(text.c_str(), 4000, &id) == SHVI_OK) {
+            lastHelp = id;
+            return;
+        }
+    }
+    if (SHVI_API_HAS(a, hud_subtitle_show)) a->hud_subtitle_show(text.c_str(), 4000);
+}
+
+// Ubica la tarjeta (la imagen ya armada por el hilo de audio) con una entrada suave.
+// appear 0..1 = cuanto entro; alpha = opacidad.
+void DrawCard(float appear, float alpha) {
+    int cw = g_cardW.load(), ch = g_cardH.load();
+    if (alpha <= 0.0f || cw <= 0 || ch <= 0) {
+        card::SetRect(false, 0, 0, 0, 0, 0);
+        return;
+    }
+    float sw = static_cast<float>(std::max(1, card::ScreenWidth())), sh = static_cast<float>(std::max(1, card::ScreenHeight()));
+    float w = cw / sw, h = ch / sh;
+    int pos = g_cardPos.load();
+    bool rightSide = pos == 1 || pos == 3, bottom = pos >= 2;
+    float x = rightSide ? 1.0f - 0.012f - w : 0.012f;
+    float y = bottom ? 1.0f - 0.20f - h : 0.06f;
+    float ease = 1.0f - (1.0f - appear) * (1.0f - appear) * (1.0f - appear);  // entra rapido y frena
+    float slide = (1.0f - ease) * 0.03f;
+    x += rightSide ? slide : -slide;
+    card::SetRect(true, x, y, w, h, alpha * ease);
+}
+
+std::string KeyText(UINT vk) {
+    int i = KeyIndex(vk);
+    if (i == 0 && vk != 0) {
+        char b[16];
+        std::snprintf(b, sizeof(b), "0x%02X", vk);
+        return b;
+    }
+    return KeyLabel(i);
+}
+
+// ------------------------------------------------------------------ menu con el estilo de OwnWave Setup
+// El menu se arma como imagen (menu_render) en un hilo aparte, solo cuando cambia algo, y card_overlay
+// la dibuja encima del juego. Si la capa de imagen no anda, se usa el menu viejo del kit.
+
+std::mutex g_menuImgMutex;
+std::condition_variable g_menuImgCv;
+card::MenuView g_menuWant;
+float g_menuWantScale = 1.0f;
+uint64_t g_menuWantId = 0;               // pedido nuevo
+std::atomic<uint64_t> g_menuDoneId{0};   // ultimo pedido ya dibujado y entregado a la capa
+std::atomic<int> g_menuImgW{0}, g_menuImgH{0};
+
+void MenuRenderThread() {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    uint64_t done = 0;
+    for (;;) {
+        card::MenuView v;
+        float scale;
+        uint64_t id;
+        {
+            std::unique_lock lock(g_menuImgMutex);
+            g_menuImgCv.wait(lock, [&] { return g_menuWantId != done; });
+            v = g_menuWant;
+            scale = g_menuWantScale;
+            id = g_menuWantId;
+        }
+        done = id;
+        card::Image img = card::RenderMenu(v, scale);
+        if (img.w > 0) {
+            g_menuImgW = img.w;
+            g_menuImgH = img.h;
+            card::SetImage(std::move(img), 1);
+        }
+        g_menuDoneId = id;
+    }
+}
+
+uint64_t RequestMenuImage(const card::MenuView& v, float scale) {
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(MenuRenderThread).detach(); });
+    uint64_t id;
+    {
+        std::lock_guard lock(g_menuImgMutex);
+        g_menuWant = v;
+        g_menuWantScale = scale;
+        id = ++g_menuWantId;
+    }
+    g_menuImgCv.notify_one();
+    return id;
+}
+
+// Lo que se ve del menu ahora, para dibujarlo.
+card::MenuView BuildMenuView(const shvi::ui::Menu& menu, const shvi::ui::Style& st) {
+    namespace ui = shvi::ui;
+    card::MenuView v;
+    const ui::Page& p = menu.Current();
+    const auto& items = p.Items();
+    const int n = static_cast<int>(items.size());
+    const int vis = std::max(1, st.maxVisible);
+    const int top = menu.ScrollTop(st);
+    const int shown = std::min(vis, n - top);
+    const int cur = menu.Cursor();
+
+    // RADIO, o RADIO  /  TARJETA en un submenu.
+    std::string crumbs = menu.Breadcrumb("\x1f");
+    std::vector<std::string> parts;
+    for (size_t a = 0;;) {
+        size_t b = crumbs.find('\x1f', a);
+        parts.push_back(crumbs.substr(a, b == std::string::npos ? std::string::npos : b - a));
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    if (!parts.empty()) parts[0] = st.rootCaption;
+    std::string caption;
+    for (const auto& s : parts) caption += (caption.empty() ? "" : "  /  ") + s;
+    v.caption = Wide(caption);
+    auto [k, total] = menu.Position();
+    v.count = std::to_wstring(k) + L" / " + std::to_wstring(total);
+    v.first = top;
+    v.total = n;
+    v.visible = vis;
+
+    for (int row = 0; row < shown; ++row) {
+        const int idx = top + row;
+        const ui::Item& it = items[static_cast<size_t>(idx)];
+        card::MenuRow r;
+        switch (it.kind) {
+        case ui::Item::Section: r.kind = card::MenuRow::Section; break;
+        case ui::Item::Toggle: r.kind = card::MenuRow::Toggle; break;
+        case ui::Item::Submenu: r.kind = card::MenuRow::Submenu; break;
+        case ui::Item::Int:
+        case ui::Item::Float:
+        case ui::Item::Choice: r.kind = card::MenuRow::Value; break;
+        default: r.kind = card::MenuRow::Button; break;
+        }
+        r.label = Wide(it.label);
+        if (r.kind == card::MenuRow::Value) r.value = Wide(ui::ValueText(it, false));
+        r.on = it.flag && *it.flag;
+        r.tag = Wide(it.tag);
+        r.tagRgba = (uint32_t(it.tagColor.r) << 24) | (uint32_t(it.tagColor.g) << 16) | (uint32_t(it.tagColor.b) << 8) |
+                    uint32_t(it.tagColor.a);
+        r.dim = it.dim;
+        r.selected = idx == cur && it.Selectable();
+        v.rows.push_back(std::move(r));
+    }
+
+    if (cur >= 0 && cur < n) {
+        const ui::Item& it = items[static_cast<size_t>(cur)];
+        std::string hint = it.hint;
+        if (hint.empty()) switch (it.kind) {
+            case ui::Item::Toggle: hint = T("Enter  prender / apagar", "Enter  switch on / off"); break;
+            case ui::Item::Int:
+            case ui::Item::Float:
+            case ui::Item::Choice: hint = T("Izquierda / derecha  cambiar", "Left / Right  change"); break;
+            case ui::Item::Submenu: hint = T("Enter  abrir      Retroceso  volver", "Enter  open      Backspace  back"); break;
+            case ui::Item::Button: hint = T("Enter  usar", "Enter  run"); break;
+            default: break;
+            }
+        v.hint = Wide(hint);
+    }
+    return v;
+}
+
+struct MenuState {
+    bool enabled, shuffle, showCard, cardImage, pinned, wheelStation;
+    int cardStyle;
+    int volume, where, cardPos, cardSize, cardSeconds, app, radio;
+    int keys[kBindCount];
+    std::vector<std::string> appNames;
+    std::vector<std::wstring> appMatch;
+    std::vector<std::string> radioNames;
+};
+
+// Arma el menu (se vuelve a armar cuando cambia la lista de radios).
+void BuildMenu(shvi::ui::Menu& menu, MenuState& m) {
+    namespace ui = shvi::ui;
+    auto save = [] { g_saveSoon = true; };
+    std::vector<std::string> keyNames;
+    for (int i = 0; i < kKeyCount; ++i) keyNames.push_back(KeyLabel(i));
+    ui::Page& card = menu.AddPage(T("TARJETA", "CARD"));
+    ui::Page& opts = menu.AddPage(T("OPCIONES", "OPTIONS"));
+    ui::Page& keys = menu.AddPage(T("TECLAS", "KEYS"));
+    menu.Root()
+        .Toggle(T("OwnWave encendido", "OwnWave on"), &m.enabled, [&m, save] { g_enabled = m.enabled; save(); })
+        .Choice("Radio", &m.radio, m.radioNames.empty() ? std::vector<std::string>{T("(ninguna)", "(none)")} : m.radioNames,
+                [&m] { g_radioPick = m.radio; })
+        .Hint(T("Cada subcarpeta de la carpeta de radios es una radio", "Each subfolder of the radios folder is a radio"))
+        .Button(T("Siguiente tema", "Next song"), [] { ++g_nextRequests; })
+        .Button(T("Tema anterior", "Previous song"), [] { ++g_prevRequests; })
+        .Toggle(T("Reproductor fijo", "Pinned player"), &m.pinned, [&m, save] { g_pinned = m.pinned; save(); })
+        .Hint(T("La tarjeta queda en pantalla con play, repetir y aleatorio", "The card stays on screen with play, repeat and shuffle"))
+        .Button(T("Play / pausa", "Play / pause"), [] { TogglePause(); })
+        .Button(T("Repetir tema", "Repeat song"), [] { ++g_repeatToggle; })
+        .Button(T("Aleatorio", "Shuffle"), [] { ++g_shuffleToggle; })
+        .Int(T("Volumen", "Volume"), &m.volume, 0, 100, 5, [&m, save] { g_volume = m.volume; save(); })
+        .Hint(T("Musica local. Con Spotify o YouTube Music, el volumen es el de la app", "Local music. With Spotify or YouTube Music, it's the app's volume"))
+        .Choice(T("App de musica", "Music app"), &m.app, m.appNames, [&m, save] {
+            {
+                std::lock_guard lock(g_appMutex);
+                g_appName = m.appMatch[static_cast<size_t>(m.app)];
+            }
+            save();
+        })
+        .Hint(T("Que app controla la radio 'App de musica'", "Which app the 'Music app' radio controls"))
+        .Button(T("Recargar radios", "Reload radios"), [] { g_rescan = true; })
+        .Hint(T("Vuelve a leer la carpeta de radios", "Reads the radios folder again"))
+        .Submenu(T("Tarjeta en pantalla", "On-screen card"), card)
+        .Submenu(T("Opciones", "Options"), opts)
+        .Submenu(T("Teclas", "Keys"), keys);
+    card.Toggle(T("Mostrar tarjeta", "Show card"), &m.showCard, [&m, save] { g_showCard = m.showCard; save(); })
+        .Choice(T("Estilo", "Style"), &m.cardStyle, {T("Vidrio (Mica)", "Glass (Mica)"), "Spotify"}, [&m, save] {
+            g_cardStyle = m.cardStyle;
+            g_cardTest = true;
+            save();
+        })
+        .Button(T("Probar tarjeta", "Test card"), [] { g_cardTest = true; })
+        .Hint(T("La muestra ahora, aunque estes a pie", "Shows it now, even on foot"))
+        .Toggle(T("Mostrar caratula", "Show cover"), &m.cardImage, [&m, save] { g_cardImage = m.cardImage; save(); })
+        .Hint(T("Apagada: la tarjeta muestra solo el texto", "Off: the card shows text only"))
+        .Choice(T("Posicion", "Position"), &m.cardPos, {T("Arriba izquierda", "Top left"), T("Arriba derecha", "Top right"), T("Abajo izquierda", "Bottom left"), T("Abajo derecha", "Bottom right")},
+                [&m, save] { g_cardPos = m.cardPos; save(); })
+        .Choice(T("Tamano", "Size"), &m.cardSize, {T("Chica", "Small"), T("Mediana", "Medium"), T("Grande", "Large")}, [&m, save] { g_cardSize = m.cardSize; save(); })
+        .Int(T("Segundos en pantalla", "Seconds on screen"), &m.cardSeconds, 2, 30, 1, [&m, save] { g_cardSeconds = m.cardSeconds; save(); });
+    opts.Toggle(T("Emisora en la rueda", "Wheel station"), &m.wheelStation, [&m, save] {
+            g_wheelStation = m.wheelStation;
+            save();
+        })
+        .Hint(T("Tu radio aparece en la rueda del juego. Apagada: se va al reiniciar el juego", "Your radio shows on the game's wheel. Off: removed after restarting the game"));
+    opts.Choice(T("Donde suena", "Where it plays"), &m.where, {T("En 'radio apagada'", "In 'radio off'"), T("Siempre en vehiculos", "Always in vehicles")}, [&m, save] {
+            g_where = m.where;
+            save();
+        })
+        .Hint(T("Si la emisora no esta en la rueda: 'radio apagada' (elegis apagada y suena la tuya)", "If the station isn't on the wheel: 'radio off' (pick off and yours plays)"))
+        .Toggle(T("Orden aleatorio", "Shuffle"), &m.shuffle, [&m, save] {
+            g_shuffle = m.shuffle;
+            g_reshuffle = true;
+            save();
+        });
+    for (int b = 0; b < kBindCount; ++b) {
+        keys.Choice(T(kBindLabel[b], kBindLabelEn[b]), &m.keys[b], keyNames, [&m, b, save] {
+            g_keys[b] = kKeys[m.keys[b]].vk;
+            save();
+        });
+        keys.Hint(T("Izquierda / derecha para elegir la tecla", "Left / right to pick the key"));
+    }
+}
+
+void ScriptMain(void*) {
+    using namespace shvi::nativedb::all;
+    namespace ui = shvi::ui;
+    const shvi_api* a = shvi::api();
+    a->log("ownwave: iniciado");
+    if (!HasNatives()) {
+        a->log("ownwave: sin los natives necesarios en esta version del juego; no hace nada");
+        return;
+    }
+    a->log(("ownwave: menu con " + KeyText(g_keys[kMenu])).c_str());
+
+    MenuState m{};
+    m.enabled = g_enabled;
+    m.shuffle = g_shuffle;
+    m.showCard = g_showCard;
+    m.cardImage = g_cardImage;
+    m.pinned = g_pinned;
+    m.wheelStation = g_wheelStation;
+    m.cardStyle = g_cardStyle;
+    m.volume = g_volume;
+    m.where = std::min(g_where.load(), 1);
+    m.cardPos = g_cardPos;
+    m.cardSize = g_cardSize;
+    m.cardSeconds = g_cardSeconds;
+    for (int b = 0; b < kBindCount; ++b) m.keys[b] = KeyIndex(g_keys[b]);
+    for (const auto& p : kApps) {
+        m.appNames.push_back(T(p.label, p.labelEn));
+        m.appMatch.push_back(p.match);
+    }
+    m.app = -1;
+    std::wstring cur = Lower(AppName());
+    if (cur == L"chrome" || cur == L"msedge") cur = L"youtube";  // antes se elegia el navegador
+    for (size_t i = 0; i < m.appMatch.size(); ++i)
+        if (m.appMatch[i] == cur) m.app = static_cast<int>(i);
+    if (m.app < 0) {
+        m.appNames.push_back(T("Otra: ", "Other: ") + Utf8(AppName()));
+        m.appMatch.push_back(cur);
+        m.app = static_cast<int>(m.appMatch.size() - 1);
+    }
+
+    ui::Style style;
+    style.rootCaption = "RADIO";
+    style.accent = {40, 160, 230, 255};
+    auto menu = std::make_unique<ui::Menu>("OWNWAVE");
+    uint64_t menuVersion = ~0ull;
+
+    shvi::vi::EngineBackend backend;
+    const bool haveCount = shvi::native_exists("GET_NUM_UNLOCKED_RADIO_STATIONS");
+    int lastStation = -999;
+    wheel::Init([](const std::string& s) { QueueLog(s); });
+    std::string wheelName;
+    bool lastOursCurrent = false;
+    const bool haveRadioOn = shvi::native_exists("_0x2D6C7D8A73506B74");
+    bool lastRadioOn = true, radioOnSeen = false;
+    // En 1.0.2.1 el aviso de radio prendida/apagada funciona (visto en el log), asi que se le cree de entrada.
+    // radio_auto_ok = 0 en el ini vuelve a lo viejo: solo se le cree despues de verla prendida y apagada.
+    bool radioOnTrusted = ReadIni(g_ini, L"radio", L"radio_auto_ok", L"1") == L"1";
+    bool radioOffSeen = false, enteredLogged = false;
+    int lastSliders[6] = {-1, -1, -1, -1, -1, -1};
+    bool lastInVehicle = false, lastEnabled = g_enabled;
+    bool inVehicle = false;
+    bool listening = false;      // en un vehiculo o con radio portatil / auriculares en nuestra emisora
+    bool footArmed = false, footWasVehicle = false, lastFootOurs = false;
+    int lastFootStation = -2;
+    ULONGLONG nextPoll = 0;
+    uint64_t cardSeq = 0;
+    ULONGLONG cardUntil = 0;
+    ULONGLONG cardShown = 0;
+    bool cardTest = false;
+    bool pinWas = false;
+    ULONGLONG pinStart = 0;
+    // Menu como imagen: lo ultimo pedido, y desde que pedido se puede mostrar (no una imagen vieja al abrir).
+    std::wstring menuKey;
+    float menuScale = 0;
+    uint64_t menuShowFrom = ~0ull;
+    bool menuWasOpen = false;
+    ULONGLONG menuOpenedAt = 0;
+    for (;;) {
+        // --- menu (se rearma si cambio la lista de radios)
+        if (uint64_t v = g_radiosVersion.load(); v != menuVersion) {
+            menuVersion = v;
+            {
+                std::lock_guard lock(g_msgMutex);
+                m.radioNames = g_radioNames;
+            }
+            bool open = menu->IsOpen();
+            auto path = menu->Path();
+            menu = std::make_unique<ui::Menu>("OWNWAVE");
+            BuildMenu(*menu, m);
+            menu->RestorePath(path);
+            menu->SetOpen(open);
+        }
+        m.radio = std::clamp(g_radioIndex.load(), 0, std::max(0, static_cast<int>(m.radioNames.size()) - 1));
+        if (g_enabled != lastEnabled) {
+            lastEnabled = g_enabled;
+            m.enabled = lastEnabled;
+        }
+        m.volume = g_volume;
+        m.pinned = g_pinned;
+        m.shuffle = g_shuffle;
+        std::deque<ui::Action> input;
+        {
+            std::lock_guard lock(g_msgMutex);
+            input.swap(g_menuInput);
+        }
+        for (ui::Action act : input) menu->Handle(act);
+        g_menuOpen = menu->IsOpen();
+        if (menu->IsOpen()) shvi::vi::DisableMenuControls();
+        const bool fancyMenu = !g_menuClassic && card::Working();
+        if (menu->IsOpen() && fancyMenu) {
+            const float sh = static_cast<float>(std::max(480, card::ScreenHeight()));
+            const float sc = sh / 1080.0f;
+            card::MenuView view = BuildMenuView(*menu, style);
+            std::wstring key = view.Key();
+            if (!menuWasOpen || key != menuKey || sc != menuScale) {
+                uint64_t id = RequestMenuImage(view, sc);
+                if (!menuWasOpen || sc != menuScale) menuShowFrom = id;
+                menuKey = std::move(key);
+                menuScale = sc;
+            }
+            if (!menuWasOpen) menuOpenedAt = GetTickCount64();
+            menuWasOpen = true;
+            const int iw = g_menuImgW.load();
+            if (g_menuDoneId.load() >= menuShowFrom && iw > 0) {
+                const float sw = static_cast<float>(std::max(1, card::ScreenWidth()));
+                const float margin = std::round(24 * sc);  // la sombra alrededor de la imagen
+                float t = std::min(1.0f, (GetTickCount64() - menuOpenedAt) / 220.0f);
+                float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+                float x = 0.97f - (iw - margin) / sw + (1.0f - ease) * 0.02f;
+                float y = 0.085f - margin / sh;
+                card::SetRect(true, x, y, 0, 0, ease, 1);
+            } else {
+                card::SetRect(false, 0, 0, 0, 0, 0, 1);
+            }
+        } else {
+            if (menuWasOpen) card::SetRect(false, 0, 0, 0, 0, 0, 1);
+            menuWasOpen = false;
+            if (!fancyMenu) ui::Submit(backend, menu->Layout(style));
+        }
+        if (g_saveSoon.exchange(false)) SaveConfig();
+
+        // --- estado del juego, 4 veces por segundo
+        ULONGLONG now = GetTickCount64();
+        if (now >= nextPoll) {
+            nextPoll = now + 250;
+            auto ped = PLAYER_PED_ID();
+            inVehicle = IS_PED_IN_ANY_VEHICLE(ped, false, false, false);
+            int station = GET_PLAYER_RADIO_STATION_INDEX();
+            int count = haveCount ? GET_NUM_UNLOCKED_RADIO_STATIONS() : -1;
+            if (inVehicle && station != lastStation) {
+                a->log(("ownwave: estacion de radio del juego = " + std::to_string(station) +
+                        " (emisoras desbloqueadas: " + std::to_string(count) + ")").c_str());
+                lastStation = station;
+            }
+            if (inVehicle != lastInVehicle) {
+                enteredLogged = false;
+                a->log(inVehicle ? "ownwave: subiste a un vehiculo" : "ownwave: bajaste del vehiculo");
+                lastInVehicle = inVehicle;
+            }
+            // Emisora propia en la rueda: se agrega cuando el juego esta listo y lleva el nombre de la radio.
+            if (g_wheelStation) {
+                wheel::Tick();
+                const std::string wantName = !g_wheelNameFixed.empty() ? Utf8(g_wheelNameFixed)
+                                             : !m.radioNames.empty()   ? m.radioNames[m.radio]
+                                                                       : std::string();
+                if (!wantName.empty() && wantName != wheelName) {
+                    wheelName = wantName;
+                    wheel::SetName(wheelName);
+                }
+            }
+            const bool useWheel = g_wheelStation && wheel::OnWheel();
+            const bool oursCurrent = useWheel && wheel::IsCurrent();
+            if (inVehicle && oursCurrent != lastOursCurrent) {
+                a->log((std::string("ownwave: ") + (oursCurrent ? "elegiste la emisora propia" : "dejaste la emisora propia") +
+                        " (indice " + std::to_string(station) + ")").c_str());
+                lastOursCurrent = oursCurrent;
+            }
+            // Radio del auto prendida (_GET_ENTITY_RADIO_IS_ON del vehiculo): apagarla en la rueda deja
+            // elegida la misma emisora, asi que sin esto la nuestra seguiria sonando.
+            bool radioOn = true;
+            if (haveRadioOn && inVehicle) {
+                auto veh = GET_VEHICLE_PED_IS_USING(ped, false);
+                const bool on = shvi::nativedb::_UNNAMED::_0x2D6C7D8A73506B74(veh, false);
+                if (!enteredLogged) {
+                    a->log(on ? "ownwave: al subir, la radio del auto esta prendida" : "ownwave: al subir, la radio del auto esta apagada");
+                    enteredLogged = true;
+                }
+                // Hasta saber que el aviso funciona (verlo prendido y apagado alguna vez), se toma como prendida.
+                if (on) radioOnSeen = true; else radioOffSeen = true;
+                if (!radioOnTrusted && radioOnSeen && radioOffSeen) {
+                    radioOnTrusted = true;
+                    IniWrite(L"radio_auto_ok", L"1");
+                }
+                radioOn = on || !(radioOnTrusted || radioOnSeen);
+                if (radioOn != lastRadioOn) {
+                    a->log(radioOn ? "ownwave: radio del auto prendida" : "ownwave: radio del auto apagada");
+                    lastRadioOn = radioOn;
+                }
+            }
+            if (inVehicle && g_wheelStation) wheel::WatchChanges(radioOn ? "radio prendida" : "radio apagada");
+            // Volumen del juego (barras de Opciones > Audio): se anota cuando cambia, para saber cual es la radio.
+            if (int sliders[6]; wheel::GameSliders(sliders) && memcmp(sliders, lastSliders, sizeof sliders) != 0) {
+                memcpy(lastSliders, sliders, sizeof sliders);
+                char b[160];
+                std::snprintf(b, sizeof b, "ownwave: volumenes del juego %d %d %d %d %d %d", sliders[0], sliders[1],
+                              sliders[2], sliders[3], sliders[4], sliders[5]);
+                a->log(b);
+            }
+            // A pie (radio portatil, parlante del mundo o auriculares): la emisora elegida es la misma del
+            // administrador de radio. Si al bajar del auto ya estaba la nuestra, se espera a que la vuelvas a elegir.
+            bool footOurs = false;
+            if (!inVehicle) {
+                if (footWasVehicle) footArmed = !oursCurrent;
+                if (!oursCurrent) footArmed = true;
+                footOurs = useWheel && footArmed && oursCurrent;
+                if (station != lastFootStation || footOurs != lastFootOurs) {
+                    a->log(("ownwave: a pie: estacion " + std::to_string(station) + (oursCurrent ? " (la nuestra)" : "") +
+                            (footOurs ? " -> suena OwnWave" : "")).c_str());
+                    lastFootStation = station;
+                    lastFootOurs = footOurs;
+                }
+            } else {
+                lastFootStation = -2;
+            }
+            footWasVehicle = inVehicle;
+            bool onOurs;
+            if (useWheel) onOurs = oursCurrent && radioOn;
+            else switch (g_where.load()) {
+            case 0: onOurs = station < 0 || (count > 0 && station >= count) || station >= 255; break;
+            case 1: onOurs = true; break;
+            default: onOurs = station == g_fixedStation; break;
+            }
+            g_wantPlay = (inVehicle && onOurs) || footOurs;
+            listening = inVehicle || footOurs;
+
+            std::vector<std::string> logs;
+            std::string help;
+            {
+                std::lock_guard lock(g_msgMutex);
+                logs.swap(g_logQueue);
+                help.swap(g_helpText);
+            }
+            for (auto& l : logs) a->log(l.c_str());
+            if (!help.empty()) ShowHelp(help);
+        }
+
+        // --- tarjeta: se muestra unos segundos cuando cambia la radio o el tema
+        {
+            std::lock_guard lock(g_msgMutex);
+            if (g_card.seq != cardSeq) {
+                cardSeq = g_card.seq;
+                cardShown = now;
+                cardTest = g_cardTestShow.exchange(false);
+                cardUntil = now + static_cast<ULONGLONG>(g_cardSeconds.load()) * 1000;
+            }
+        }
+        float alpha = 0.0f, appear = 0.0f;
+        // A pie o con el menu abierto solo se ve la de prueba.
+        bool canShow = cardTest || (g_showCard && g_enabled && listening && !menu->IsOpen());
+        if (canShow && now < cardUntil) {
+            ULONGLONG left = cardUntil - now;
+            alpha = left < 450 ? left / 450.0f : 1.0f;  // se apaga suave al final
+            appear = std::min(1.0f, (now - cardShown) / 320.0f);
+        }
+        // Reproductor fijo: queda en pantalla mientras suena tu radio en el auto (aunque este en pausa).
+        bool pinShow = g_pinned && g_showCard && g_enabled && listening && g_wantPlay && !menu->IsOpen();
+        if (pinShow) {
+            if (!pinWas) pinStart = now;
+            alpha = 1.0f;
+            appear = std::min(1.0f, (now - pinStart) / 320.0f);
+        }
+        pinWas = pinShow;
+        DrawCard(appear, alpha);
+        shvi::wait(0);
+    }
+}
+
+}  // namespace
+
+extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
+    if (!shvi_api_compatible(a)) return SHVI_E_ABI_MISMATCH;
+    shvi::api() = a;
+    LoadConfig();
+    if (g_wheelStation && !g_wheelLogo.empty()) logo::Start(g_wheelLogo, [](const std::string& s) { QueueLog(s); });
+    if (int rc = a->keyboard_register(&OnKey, nullptr); rc != SHVI_OK) return rc;
+    if (SHVI_API_HAS(a, present_register)) a->present_register(&card::OnPresent, nullptr);
+    std::thread(AudioThread).detach();
+    return a->script_register(SHVI_THIS_MODULE, ScriptMain, nullptr);
+}

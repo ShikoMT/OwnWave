@@ -1,0 +1,11 @@
+﻿diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 88c8d4f..2bc313e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -287,3 +287,6 @@ add_test(NAME overlay_warp_early COMMAND shvi_overlay_warp early)
+ foreach(mode late fp16 fault drawfault closefault disable stale recreate)
+   add_test(NAME overlay_warp_${mode} COMMAND shvi_overlay_warp ${mode})
+ endforeach()
++
++# Radio Custom (proyecto local, fuera del repo original)
++shvi_add_mod(ownwave SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../radio_custom/radio_custom.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../radio_custom/card_overlay.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../radio_custom/card_render.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../radio_custom/menu_render.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../radio_custom/wheel_station.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../radio_custom/wheel_logo.cpp NO_INSTALL LIBS windowsapp d3d12 d3dcompiler d2d1 dwrite windowscodecs)

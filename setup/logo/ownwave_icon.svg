@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="70%">
+      <stop offset="0" stop-color="#1d1b2b"/>
+      <stop offset="1" stop-color="#0c0b13"/>
+    </radialGradient>
+    <linearGradient id="ribbon" x1="150" y1="0" x2="874" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ec2f86"/>
+      <stop offset="0.45" stop-color="#b13ad6"/>
+      <stop offset="0.75" stop-color="#7d44e0"/>
+      <stop offset="1" stop-color="#4f4fe0"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="150" y1="0" x2="874" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.15"/>
+      <stop offset="0.25" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="0.8" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.1"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="url(#bg)"/>
+  <g transform="translate(512 512) scale(1.12) translate(-512 -366)">
+  <g id="wave" fill="none" stroke-linecap="round">
+    <!-- brillo difuso detras de la onda -->
+    <path d="M160 384 C232 384 248 446 304 446 C404 446 430 268 512 268 C594 268 620 448 722 448 C778 448 794 384 864 384"
+          stroke="url(#ribbon)" stroke-width="40" opacity="0.35" filter="url(#glow)"/>
+    <!-- ondas de atras (translucidas) -->
+    <path d="M200 400 C270 360 330 312 420 318 C520 324 560 420 660 432 C740 442 790 400 850 392"
+          stroke="url(#ribbon)" stroke-width="26" opacity="0.5"/>
+    <path d="M220 418 C300 370 360 330 450 344 C540 358 580 440 670 446 C750 452 800 410 846 402"
+          stroke="url(#ribbon)" stroke-width="20" opacity="0.28"/>
+    <!-- cinta principal -->
+    <path d="M160 384 C232 384 248 446 304 446 C404 446 430 268 512 268 C594 268 620 448 722 448 C778 448 794 384 864 384"
+          stroke="url(#ribbon)" stroke-width="42"/>
+    <!-- filo blanco de la cinta -->
+    <path d="M176 380 C240 382 256 434 306 434 C400 434 432 280 512 280 C592 280 624 436 720 436 C772 436 792 382 848 380"
+          stroke="url(#shine)" stroke-width="13"/>
+  </g>
+  </g>
+</svg>

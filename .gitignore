@@ -1,0 +1,17 @@
+﻿# Proyectos y cosas que no son de este repo
+/scripthook-vi/
+/dist/
+/Para pasar a un amigo/
+/Radio Custom para un amigo/
+/vista previa/
+/LEEME.txt
+
+# Compilados y paquetes
+*.exe
+*.zip
+*.rar
+*.pdb
+*.obj
+radio_custom/rc.new
+radio_custom/tools/instalar_en_vodka.ps1
+/release/

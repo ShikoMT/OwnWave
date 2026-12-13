@@ -1,0 +1,66 @@
+; OwnWave - Custom Radio for GTA VI (ScriptHook VI). Va al lado de ownwave.asi.
+; Lo mas facil es cambiarlo con "OwnWave Setup.exe" o desde el menu del juego (Num /).
+; Casi todo se cambia desde el menu del juego (Num /) y se guarda aca solo.
+
+[radio]
+; Carpeta de radios: cada subcarpeta es una radio.
+carpeta_radios =
+
+; Ultima radio elegida (la guarda el mod).
+radio_actual =
+
+; Volumen de la musica local, 0 a 100.
+volumen = 30
+
+; 1 = orden aleatorio, 0 = por nombre de archivo.
+aleatorio = 1
+
+; App que controla la radio "App de musica": spotify, youtube (cualquier navegador) o vacio = cualquiera.
+app =
+
+; 1 = la radio custom arranca encendida.
+encendida_al_inicio = 1
+
+; Donde suena: auto = en el lugar de "radio apagada" de la rueda de radio; -1 = siempre en vehiculos.
+estacion_apagada = auto
+
+; Tarjeta con la caratula al cambiar de radio o de tema.
+mostrar_tarjeta = 1
+; vidrio (translucido, estilo Mica) o spotify
+tarjeta_estilo = vidrio
+; 0 arriba izq, 1 arriba der, 2 abajo izq, 3 abajo der
+tarjeta_posicion = 0
+; 0 chica, 1 mediana, 2 grande
+tarjeta_tamano = 1
+tarjeta_segundos = 6
+; 0 = la tarjeta sin imagen (solo texto)
+tarjeta_imagen = 1
+; 1 = reproductor fijo: la tarjeta queda en pantalla con play, repetir y aleatorio
+tarjeta_fija = 0
+; 1 = repetir el tema (musica local)
+repetir_tema = 0
+
+; Teclas (codigos de Windows), todas en el teclado numerico (Bloq Num activado).
+; Num 0..9 = 0x60..0x69, Num * = 0x6A, Num + = 0x6B, Num - = 0x6D, Num . = 0x6E, Num / = 0x6F.
+; F1 = 0x70 ... F12 = 0x7B.
+tecla_radio_anterior = 0x64
+tecla_radio_siguiente = 0x66
+tecla_anterior = 0x61
+tecla_siguiente = 0x63
+tecla_menu = 0x6F
+tecla_encender = 0x60
+tecla_volumen_menos = 0x6D
+tecla_volumen_mas = 0x6B
+tecla_reproductor = 0x68
+tecla_pausa = 0x65
+tecla_repetir = 0x67
+tecla_aleatorio = 0x69
+
+; Emisora propia en la rueda: nombre fijo (vacio = el nombre de la radio elegida) y portada
+; (imagen jpg/png; ruta completa o junto al mod; vacio = logo del juego).
+nombre_rueda=OwnWave
+portada_rueda=ownwave_portada.jpg
+emisora_en_rueda=1
+
+; Idioma de los textos del juego: es (espanol) o en (english). Lo pone OwnWave Setup.
+idioma = es
