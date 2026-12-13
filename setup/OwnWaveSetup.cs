@@ -15,8 +15,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("OwnWave Setup")]
 [assembly: AssemblyProduct("OwnWave - Custom Radio for GTA VI")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace OwnWave
 {
@@ -481,6 +481,10 @@ namespace OwnWave
         {
             var log = new StringBuilder();
             if (File.Exists(Asi)) { File.Delete(Asi); log.AppendLine(L.T("OwnWave desinstalado (tus ajustes y radios quedan guardados).", "OwnWave uninstalled (your settings and radios are kept).")); }
+            // yt-dlp, deno y los temas de YouTube que bajo el mod (se vuelven a bajar si se reinstala).
+            string yt = Path.Combine(Plugins, "ownwave_youtube");
+            try { if (Directory.Exists(yt)) { Directory.Delete(yt, true); log.AppendLine(L.T("Se borraron las herramientas y temas de YouTube que habia bajado.", "Removed the YouTube tools and songs it had downloaded.")); } }
+            catch { log.AppendLine(L.T("No se pudo borrar ownwave_youtube (el juego esta abierto?).", "Couldn't delete ownwave_youtube (is the game open?).")); }
             if (alsoShvi)
             {
                 string loaderV = Path.Combine(Dir, "version.dll");
@@ -545,7 +549,8 @@ namespace OwnWave
             string ini = Path.Combine(folder, "radio.ini");
             var r = new RadioInfo { Folder = folder };
             r.Name = Ini.Read(ini, "nombre", Path.GetFileName(folder));
-            bool app = Ini.Read(ini, "tipo", "local").ToLowerInvariant() == "app";
+            string tipo = Ini.Read(ini, "tipo", "local").ToLowerInvariant();
+            bool app = tipo == "app" || tipo == "youtube";
             r.App = Ini.Read(ini, "app", "spotify").ToLowerInvariant();
             r.Link = Ini.Read(ini, "playlist", "");
             r.Browser = Ini.Read(ini, "navegador", "");
@@ -553,7 +558,7 @@ namespace OwnWave
             if (r.App == "chrome" || r.App == "msedge") r.App = "youtube";
             r.MusicDir = Ini.Read(ini, "carpeta", "");
             r.LogoOnly = Ini.Read(ini, "caratula", "tema").ToLowerInvariant() == "radio";
-            r.Type = !app ? "local" : (r.App.Contains("spotify") ? "spotify" : "youtube");
+            r.Type = !app ? "local" : (tipo != "youtube" && r.App.Contains("spotify") ? "spotify" : "youtube");
             r.Logo = FindLogo(folder);
             return r;
         }
@@ -561,7 +566,7 @@ namespace OwnWave
         public string Describe()
         {
             if (Type == "spotify") return "Spotify" + (Link.Length > 0 ? " - playlist" : "");
-            if (Type == "youtube") return "YouTube Music" + (Link.Length > 0 ? " - playlist" : "");
+            if (Type == "youtube") return "YouTube" + (Link.Length > 0 ? " - playlist" : "");
             string dir = MusicDir.Length > 0 ? MusicDir : Folder;
             int n = CountAudio(Environment.ExpandEnvironmentVariables(dir), true);
             return L.T("Musica de la PC - ", "PC music - ") + n + (n == 1 ? L.T(" tema", " song") : L.T(" temas", " songs"));
@@ -578,12 +583,17 @@ namespace OwnWave
                 Ini.Write(ini, "tipo", "local");
                 if (MusicDir.Length > 0) Ini.Write(ini, "carpeta", MusicDir);
             }
+            else if (Type == "youtube")
+            {
+                // La baja yt-dlp y suena en el mod, sin navegador.
+                Ini.Write(ini, "tipo", "youtube");
+                Ini.Write(ini, "playlist", Link);
+            }
             else
             {
                 Ini.Write(ini, "tipo", "app");
-                Ini.Write(ini, "app", Type == "spotify" ? "spotify" : App);
+                Ini.Write(ini, "app", "spotify");
                 Ini.Write(ini, "playlist", Link);
-                if (Type == "youtube" && Browser.Length > 0) Ini.Write(ini, "navegador", Browser);
             }
             Ini.Write(ini, "caratula", LogoOnly ? "radio" : "tema");
 
@@ -724,7 +734,7 @@ namespace OwnWave
             UI.Label(this, L.T("De donde sale la musica", "Where the music comes from"), 24, 96, UI.H2, Theme.Text);
             tLocal = UI.Radio(this, L.T("Musica de mi PC (mp3, m4a, flac...)", "Music on my PC (mp3, m4a, flac...)"), 24, 128);
             tSpot = UI.Radio(this, L.T("Playlist de Spotify", "Spotify playlist"), 24, 156);
-            tYt = UI.Radio(this, L.T("Playlist de YouTube Music", "YouTube Music playlist"), 24, 184);
+            tYt = UI.Radio(this, L.T("Playlist de YouTube / YouTube Music", "YouTube / YouTube Music playlist"), 24, 184);
 
             localPanel = new Clear { Left = 24, Top = 222, Width = 460, Height = 150 };
             Controls.Add(localPanel);
@@ -811,10 +821,10 @@ namespace OwnWave
             localPanel.Visible = tLocal.Checked;
             linkPanel.Visible = !tLocal.Checked;
             bool yt = tYt.Checked;
-            ytWhere.Visible = yt;
-            ytWhereLbl.Visible = yt;
+            ytWhere.Visible = false;  // YouTube ya no se abre en un navegador: lo baja el mod
+            ytWhereLbl.Visible = false;
             linkHelp.Text = yt
-                ? L.T("En YouTube Music: abri la playlist > Compartir > Copiar enlace. Al subir al auto con esta radio, la playlist se abre sola.", "In YouTube Music: open the playlist > Share > Copy link. When you get in a car with this radio, the playlist opens by itself.")
+                ? L.T("En YouTube o YouTube Music: abri la playlist > Compartir > Copiar enlace. Tiene que ser publica o no listada. Suena sin abrir el navegador: el mod baja los temas solo (la primera vez baja yt-dlp, unos 70 MB).", "In YouTube or YouTube Music: open the playlist > Share > Copy link. It must be public or unlisted. It plays without opening a browser: the mod downloads the songs itself (the first time it downloads yt-dlp, about 70 MB).")
                 : L.T("En Spotify: clic derecho en la playlist > Compartir > Copiar enlace. Al subir al auto con esta radio, la playlist se abre sola.", "In Spotify: right-click the playlist > Share > Copy link. When you get in a car with this radio, the playlist opens by itself.");
             picHelp.Text = tLocal.Checked
                 ? L.T("Aparece en pantalla al elegir la radio. Mejor cuadrada.", "Shown on screen when you pick the radio. Square works best.")
@@ -873,15 +883,16 @@ namespace OwnWave
             {
                 string l = link.Text.Trim();
                 bool yt = tYt.Checked;
+                if (yt && l.Length == 0) { MessageBox.Show(this, L.T("Pega el enlace de la playlist de YouTube.", "Paste the YouTube playlist link."), "OwnWave"); return; }
                 if (l.Length > 0 && !(yt ? (l.Contains("youtube.com") || l.Contains("youtu.be")) : l.Contains("spotify")))
                 {
-                    if (MessageBox.Show(this, yt ? L.T("Ese enlace no parece de YouTube Music. Guardarlo igual?", "That link doesn't look like YouTube Music. Save it anyway?") : L.T("Ese enlace no parece de Spotify. Guardarlo igual?", "That link doesn't look like Spotify. Save it anyway?"),
+                    if (MessageBox.Show(this, yt ? L.T("Ese enlace no parece de YouTube. Guardarlo igual?", "That link doesn't look like YouTube. Save it anyway?") : L.T("Ese enlace no parece de Spotify. Guardarlo igual?", "That link doesn't look like Spotify. Save it anyway?"),
                         "OwnWave", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
                 }
                 r.Type = yt ? "youtube" : "spotify";
                 r.Link = l;
                 r.App = yt ? "youtube" : "spotify";
-                r.Browser = yt ? WhereExe() : "";
+                r.Browser = "";
             }
             r.Name = n;
             r.LogoOnly = logoOnly.Checked;
@@ -1820,7 +1831,7 @@ namespace OwnWave
 
     static class Program
     {
-        public const string Version = "1.1.2";  // subirla en cada version que se pase (y AssemblyVersion arriba)
+        public const string Version = "1.2.0";  // subirla en cada version que se pase (y AssemblyVersion arriba)
         public static string TestGame;
         public static bool JustUpdated;  // se abrio recien actualizado: instala solo el mod nuevo
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
