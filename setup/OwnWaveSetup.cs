@@ -15,8 +15,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("OwnWave Setup")]
 [assembly: AssemblyProduct("OwnWave - Custom Radio for GTA VI")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace OwnWave
 {
@@ -1260,7 +1260,7 @@ namespace OwnWave
 
             var req = UI.Card(p, 36, 500, 750, 128);
             UI.Label(req, L.T("Que hace falta", "Requirements"), 22, 14, UI.H2, Theme.Text);
-            UI.Label(req, L.T("- GTA VI 1.0.2.1 en PC (modo historia, sin conexion).\n", "- GTA VI 1.0.2.1 on PC (story mode, offline).\n") +
+            UI.Label(req, L.T("- GTA VI en PC (modo historia).\n", "- GTA VI on PC (story mode).\n") +
                           L.T("- Un teclado con pad numerico (las teclas se pueden cambiar en Teclas).\n", "- A keyboard with a numpad (keys can be changed in Keys).\n") +
                           L.T("- ScriptHook VI viene incluido: no hay que bajar nada mas.", "- ScriptHook VI is included: nothing else to download."), 22, 42, UI.Body, Theme.Dim, 700);
         }
@@ -1817,7 +1817,7 @@ namespace OwnWave
 
     static class Program
     {
-        public const string Version = "1.1.0";  // subirla en cada version que se pase (y AssemblyVersion arriba)
+        public const string Version = "1.1.1";  // subirla en cada version que se pase (y AssemblyVersion arriba)
         public static string TestGame;
         public static bool JustUpdated;  // se abrio recien actualizado: instala solo el mod nuevo
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();

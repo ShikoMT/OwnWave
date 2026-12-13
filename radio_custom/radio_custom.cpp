@@ -43,6 +43,7 @@
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Web.Http.h>
+#include <winrt/Windows.Web.Http.Headers.h>
 
 #include <algorithm>
 #include <cstring>
@@ -2039,11 +2040,57 @@ void BuildMenu(shvi::ui::Menu& menu, MenuState& m) {
     }
 }
 
+// Version del mod: la misma que Program.Version del Setup (subirlas juntas).
+constexpr const char* kVersion = "1.1.1";
+
+// "1.10.0" > "1.9.2"; lo que no es numero cuenta como 0.
+int CompareVersions(const std::string& a, const std::string& b) {
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+        long x = 0, y = 0;
+        while (i < a.size() && a[i] != '.') { if (isdigit((unsigned char)a[i])) x = x * 10 + (a[i] - '0'); ++i; }
+        while (j < b.size() && b[j] != '.') { if (isdigit((unsigned char)b[j])) y = y * 10 + (b[j] - '0'); ++j; }
+        if (x != y) return x < y ? -1 : 1;
+        ++i; ++j;
+    }
+    return 0;
+}
+
+// Una vez por partida: si en GitHub hay una version mas nueva, avisa en pantalla que se actualiza desde el Setup.
+void UpdateCheckThread() {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    std::this_thread::sleep_for(std::chrono::seconds(40));
+    std::string latest;
+    try {
+        winrt::Windows::Web::Http::HttpClient http;
+        http.DefaultRequestHeaders().UserAgent().TryParseAdd(L"OwnWave");
+        std::wstring json(http.GetStringAsync(winrt::Windows::Foundation::Uri(L"https://api.github.com/repos/ShikoMT/OwnWave/releases/latest")).get());
+        auto k = json.find(L"\"tag_name\"");
+        if (k != std::wstring::npos) {
+            auto a = json.find(L'"', json.find(L':', k) + 1);
+            auto b = json.find(L'"', a + 1);
+            if (a != std::wstring::npos && b != std::wstring::npos) latest = Utf8(json.substr(a + 1, b - a - 1));
+        }
+    } catch (...) {}
+    while (!latest.empty() && (latest[0] == 'v' || latest[0] == 'V')) latest.erase(0, 1);
+    if (latest.empty()) { QueueLog("no se pudo buscar actualizaciones"); return; }
+    if (CompareVersions(latest, kVersion) <= 0) { QueueLog(std::string("al dia (v") + kVersion + ")"); return; }
+    QueueLog("hay una version nueva: v" + latest + " (esta es v" + kVersion + ")");
+    std::string msg = T("~b~OwnWave~s~: hay una version nueva (v", "~b~OwnWave~s~: a new version is out (v") + latest +
+                      T("). Abri OwnWave Setup para actualizar.", "). Open OwnWave Setup to update.");
+    for (int i = 0; i < 2; ++i) {
+        Help(msg);
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+    }
+}
+
 void ScriptMain(void*) {
     using namespace shvi::nativedb::all;
     namespace ui = shvi::ui;
     const shvi_api* a = shvi::api();
     a->log("ownwave: iniciado");
+    static std::once_flag updateCheck;
+    std::call_once(updateCheck, [] { std::thread(UpdateCheckThread).detach(); });
     if (!HasNatives()) {
         a->log("ownwave: sin los natives necesarios en esta version del juego; no hace nada");
         return;
