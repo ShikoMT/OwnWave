@@ -260,15 +260,6 @@ void HookUpdate(uintptr_t widget, const uint32_t* property) {
         else if (visible == Match::Different) ObserveStation(Station::Other);
     }
     if ((after || before) && !g_ourSeenLogged.exchange(true)) Log("ownwave2: se ve nuestra emisora en la pantalla de la radio");
-    // Diagnostico: los primeros nombres de emisora que se ven (para saber si el nuestro coincide).
-    if (g_labelLogs.load(std::memory_order_relaxed) < 12) {
-        char text[96]{};
-        Describe(widget, text);
-        if (text[0]) {
-            ++g_labelLogs;
-            Log(std::string("ownwave2: en pantalla la emisora \"") + text + "\"" + (after ? " (la nuestra)" : ""));
-        }
-    }
 }
 
 // ---- gancho 2: pase de armado de la interfaz (escribe titulo y artista)

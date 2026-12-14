@@ -15,8 +15,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("OwnWave Setup")]
 [assembly: AssemblyProduct("OwnWave - Custom Radio for GTA VI")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace OwnWave
 {
@@ -439,9 +439,11 @@ namespace OwnWave
             // El mod.
             bool wasInstalled = Installed;
             WriteIfDifferent(Asi, Res.Get("ow.asi"));
+            string salida = Path.Combine(Plugins, "ownwave_salida.exe");
+            WriteIfDifferent(salida, Res.Get("ow.salida"));
             log.AppendLine(wasInstalled ? L.T("OwnWave actualizado.", "OwnWave updated.") : L.T("OwnWave instalado.", "OwnWave installed."));
 
-            // Version vieja ("radio_custom"): sacarla para que no suenen las dos.
+            // Versiones viejas o de prueba: sacarlas para que no suenen dos a la vez.
             string oldAsi = Path.Combine(Plugins, "radio_custom.asi");
             string oldIni = Path.Combine(Plugins, "radio_custom.ini");
             if (File.Exists(oldAsi))
@@ -449,6 +451,8 @@ namespace OwnWave
                 File.Delete(oldAsi);
                 log.AppendLine(L.T("Se saco la version vieja (radio_custom.asi).", "The old version (radio_custom.asi) was removed."));
             }
+            string testAsi = Path.Combine(Plugins, "ownwave2.asi");
+            if (File.Exists(testAsi)) File.Delete(testAsi);
 
             // Ajustes: se conservan si ya estaban.
             if (!File.Exists(IniPath))
@@ -486,6 +490,8 @@ namespace OwnWave
         {
             var log = new StringBuilder();
             if (File.Exists(Asi)) { File.Delete(Asi); log.AppendLine(L.T("OwnWave desinstalado (tus ajustes y radios quedan guardados).", "OwnWave uninstalled (your settings and radios are kept).")); }
+            string salida = Path.Combine(Plugins, "ownwave_salida.exe");
+            if (File.Exists(salida)) { try { File.Delete(salida); } catch { } }
             // yt-dlp, deno y los temas de YouTube que bajo el mod (se vuelven a bajar si se reinstala).
             string yt = Path.Combine(Plugins, "ownwave_youtube");
             try { if (Directory.Exists(yt)) { Directory.Delete(yt, true); log.AppendLine(L.T("Se borraron las herramientas y temas de YouTube que habia bajado.", "Removed the YouTube tools and songs it had downloaded.")); } }
@@ -934,10 +940,63 @@ namespace OwnWave
         ImageList radioImages;
         // Opciones
         Slider volume;
-        Label volumeLbl;
-        CheckBox onStart, shuffle, repeat, showCard, cardImage, cardPinned;
+        Label volumeLbl, sinkStatus;
+        CheckBox onStart, shuffle, repeat, showCard, cardImage, cardPinned, evenVol, captureApps;
         ComboBox appCombo, cardStyle, cardPos, cardSize;
-        Stepper cardSecs;
+        Stepper cardSecs, spatialRange;
+        TextBox sinkName;
+
+        [DllImport("winmm.dll")] static extern uint waveOutGetNumDevs();
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct WAVEOUTCAPSW
+        {
+            public ushort wMid, wPid;
+            public uint vDriverVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szPname;
+            public uint dwFormats;
+            public ushort wChannels, wReserved1;
+            public uint dwSupport;
+        }
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        static extern uint waveOutGetDevCapsW(UIntPtr uDeviceID, out WAVEOUTCAPSW pwoc, uint cbwoc);
+        static bool HasAudioOutput(string needle)
+        {
+            if (string.IsNullOrWhiteSpace(needle)) return false;
+            try
+            {
+                uint n = waveOutGetNumDevs();
+                uint sz = (uint)Marshal.SizeOf(typeof(WAVEOUTCAPSW));
+                for (uint i = 0; i < n; i++)
+                {
+                    WAVEOUTCAPSW c;
+                    if (waveOutGetDevCapsW((UIntPtr)i, out c, sz) == 0 && c.szPname != null &&
+                        c.szPname.IndexOf(needle.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+        void UpdateSinkStatus()
+        {
+            if (sinkStatus == null || sinkName == null) return;
+            string s = sinkName.Text.Trim();
+            if (!captureApps.Checked)
+            {
+                sinkStatus.Text = L.T("Las apps suenan directo (sin efecto de distancia).", "Apps play directly (no distance effect).");
+                sinkStatus.ForeColor = Theme.Dim;
+            }
+            else if (HasAudioOutput(s))
+            {
+                sinkStatus.Text = L.T("Salida encontrada: listo para sonido en el juego.", "Output found: ready for in-game sound.");
+                sinkStatus.ForeColor = Theme.Good;
+            }
+            else
+            {
+                sinkStatus.Text = L.T("No se detectó esa salida (instala VB-Cable o usa directo).", "Output not detected (install VB-Cable or play directly).");
+                sinkStatus.ForeColor = Theme.Dim;
+            }
+        }
         // Teclas
         readonly ComboBox[] keyCombos = new ComboBox[12];
 
@@ -1646,6 +1705,19 @@ namespace OwnWave
                 if (status.Text == L.T("Sin guardar", "Unsaved")) SaveAll(false);
                 Application.Restart();
             };
+
+            var sp = UI.Card(p, 418, 428, 368, 178);
+            UI.Label(sp, L.T("Sonido en el juego", "In-game sound"), 22, 16, UI.H2, Theme.Text);
+            evenVol = UI.Check(sp, L.T("Volumen parejo entre temas", "Even volume across songs"), 22, 48);
+            UI.Label(sp, L.T("Alcance desde afuera (m)", "Outside range (m)"), 22, 82, UI.Body, Theme.Dim);
+            spatialRange = new Stepper { Left = 220, Top = 74, Width = 120, Minimum = 5, Maximum = 200, Font = UI.Body };
+            sp.Controls.Add(spatialRange);
+            captureApps = UI.Check(sp, L.T("Spotify / YT Music por el mod", "Route Spotify / YT Music through mod"), 22, 108);
+            UI.Label(sp, L.T("Salida muda", "Silent output"), 22, 138, UI.Small, Theme.Dim);
+            sinkName = UI.Text(sp, 118, 133, 222);
+            sinkStatus = UI.Label(sp, "", 22, 158, UI.Small, Theme.Dim);
+            captureApps.CheckedChanged += (s, e) => UpdateSinkStatus();
+            sinkName.TextChanged += (s, e) => UpdateSinkStatus();
         }
 
         // ---------------- Teclas
@@ -1696,6 +1768,11 @@ namespace OwnWave
             cardPos.SelectedIndex = Math.Max(0, Math.Min(3, Ini.ReadInt(f, "tarjeta_posicion", 0)));
             cardSize.SelectedIndex = Math.Max(0, Math.Min(2, Ini.ReadInt(f, "tarjeta_tamano", 1)));
             cardSecs.Value = Math.Max(2, Math.Min(30, Ini.ReadInt(f, "tarjeta_segundos", 6)));
+            evenVol.Checked = Ini.ReadInt(f, "ow2_volumen_parejo", 1) != 0;
+            spatialRange.Value = Math.Max(5, Math.Min(200, Ini.ReadInt(f, "ow2_distancia", 35)));
+            captureApps.Checked = Ini.ReadInt(f, "ow2_apps", 1) != 0;
+            sinkName.Text = Ini.Read(f, "ow2_salida_muda", "CABLE Input");
+            UpdateSinkStatus();
             for (int i = 0; i < 12; i++)
             {
                 int k = Array.IndexOf(KeyCodes, Ini.ReadInt(f, BindIni[i], BindDefault[i]));
@@ -1707,10 +1784,12 @@ namespace OwnWave
                 dirtyHooked = true;
                 EventHandler dirty = (s, e) => { if (!loading) Status(L.T("Sin guardar", "Unsaved"), false); };
                 wheelName.TextChanged += dirty; wheelOn.CheckedChanged += dirty; volume.ValueChanged += dirty;
-                foreach (var cb in new[] { onStart, shuffle, repeat, showCard, cardImage, cardPinned }) cb.CheckedChanged += dirty;
+                foreach (var cb in new[] { onStart, shuffle, repeat, showCard, cardImage, cardPinned, evenVol, captureApps }) cb.CheckedChanged += dirty;
                 foreach (var co in new[] { appCombo, cardStyle, cardPos, cardSize }) co.SelectedIndexChanged += dirty;
                 foreach (var co in keyCombos) co.SelectedIndexChanged += dirty;
                 cardSecs.ValueChanged += dirty;
+                spatialRange.ValueChanged += dirty;
+                sinkName.TextChanged += dirty;
             }
             loading = false;
         }
@@ -1757,6 +1836,10 @@ namespace OwnWave
                 Ini.Write(f, "tarjeta_posicion", cardPos.SelectedIndex.ToString());
                 Ini.Write(f, "tarjeta_tamano", cardSize.SelectedIndex.ToString());
                 Ini.Write(f, "tarjeta_segundos", cardSecs.Value.ToString());
+                Ini.Write(f, "ow2_volumen_parejo", evenVol.Checked ? "1" : "0");
+                Ini.Write(f, "ow2_distancia", spatialRange.Value.ToString());
+                Ini.Write(f, "ow2_apps", captureApps.Checked ? "1" : "0");
+                Ini.Write(f, "ow2_salida_muda", sinkName.Text.Trim());
                 for (int i = 0; i < 12; i++)
                     Ini.Write(f, BindIni[i], "0x" + KeyCodes[Math.Max(0, keyCombos[i].SelectedIndex)].ToString("X2"));
                 if (show) Status(L.T("Guardado. Se ve la proxima vez que abras el juego.", "Saved. You'll see it the next time you open the game."), true);
@@ -1838,7 +1921,7 @@ namespace OwnWave
 
     static class Program
     {
-        public const string Version = "1.2.0";  // subirla en cada version que se pase (y AssemblyVersion arriba)
+        public const string Version = "2.0.0";  // subirla en cada version que se pase (y AssemblyVersion arriba)
         public static string TestGame;
         public static bool JustUpdated;  // se abrio recien actualizado: instala solo el mod nuevo
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();

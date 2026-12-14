@@ -64,3 +64,9 @@ emisora_en_rueda=1
 
 ; Idioma de los textos del juego: es (espanol) o en (english). Lo pone OwnWave Setup.
 idioma = es
+
+; Sonido en el juego (desde el auto estacionado, radio portatil y apps de musica).
+ow2_distancia = 35
+ow2_volumen_parejo = 1
+ow2_apps = 1
+ow2_salida_muda = CABLE Input
