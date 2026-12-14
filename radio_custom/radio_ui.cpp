@@ -498,10 +498,10 @@ bool InstallLayout() {
 
 }  // namespace
 
-bool Install(LogFn log) {
+bool Install(uintptr_t gameBase, LogFn log) {
     if (g_installed) return true;
     g_log = log;
-    g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    g_base = gameBase;
     if (!InstallText()) {
         Log("ownwave2: los textos de la radio no coinciden con esta version del juego (sin titulo en la rueda ni radio portatil)");
         return false;

@@ -3257,12 +3257,13 @@ void ScriptMain(void*) {
             // Las apps solo pueden sonar desde el auto si su sonido pasa por OwnWave.
             const bool parkedOk = parked && (!g_curIsApp || spatial::Capturing());
             const bool parkedNear = parkedOk && parkedDist < g_range + 10;
-            if (useWheel && !radioui::Installed()) {
+            if (const uintptr_t base = wheel::GameBase(); base) {  // el juego ya esta en memoria
                 static bool tried = false;
                 if (!tried) {
                     tried = true;
+                    spatial::StartPauseWatch(base);
                     radioui::SetLabel(wheelName);
-                    radioui::Install([](const std::string& s) { QueueLog(s); });
+                    radioui::Install(base, [](const std::string& s) { QueueLog(s); });
                 }
             }
             const bool portNear = portOn && portAnchored && portDist < g_range + 10;

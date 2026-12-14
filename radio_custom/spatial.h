@@ -1,6 +1,7 @@
 // OwnWave 2: sonido segun donde estas (auto, afuera, charlas) y apps (Spotify, YouTube Music)
 // que suenan a traves de OwnWave en vez de directo por Windows.
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -29,6 +30,9 @@ bool Capturing();
 
 // Volumen parejo entre temas en la musica propia (local y YouTube).
 void SetEvenVolume(bool on);
+
+// Empieza a mirar la pausa del juego (con la direccion donde esta cargado).
+void StartPauseWatch(uintptr_t gameBase);
 
 // Reproductor propio para la musica local y YouTube: decodifica con Windows (Media Foundation) y
 // suena con la misma mezcla que las apps (distancia, lado, apagado de afuera, pausa del juego).

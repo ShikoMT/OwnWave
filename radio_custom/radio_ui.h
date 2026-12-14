@@ -13,7 +13,7 @@ namespace radioui {
 using LogFn = void (*)(const std::string&);
 
 // Pone los ganchos. Llamar una vez, cuando la emisora propia ya esta en la rueda.
-bool Install(LogFn log);
+bool Install(uintptr_t gameBase, LogFn log);
 bool Installed();
 
 // Nombre con el que se ve nuestra emisora (UTF-8), para reconocerla en pantalla.

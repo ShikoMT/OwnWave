@@ -155,8 +155,7 @@ template <size_t N> bool Matches(uintptr_t at, const uint8_t (&bytes)[N]) {
     return ReadMem(at, b, N) && memcmp(b, bytes, N) == 0;
 }
 
-void PauseThread() {
-    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+void PauseThread(uintptr_t base) {
     constexpr uintptr_t appManager = 0x999abd8, appStateGetter = 0x4df8430;
     constexpr uint32_t mapApp = 0x8646b488, pauseApp = 0x01c46ad2;
     constexpr uint8_t query[]{0x56, 0x66, 0x85, 0xd2, 0x74, 0x57, 0x0f, 0xb7, 0xd2};
@@ -481,7 +480,6 @@ void Init(const std::wstring& dir, LogFn log) {
     g_log = log;
     StartWatcher();
     std::thread(CaptureThread).detach();
-    std::thread(PauseThread).detach();
 }
 
 void SetMix(float left, float right, float muffle) {
@@ -748,5 +746,10 @@ double Player::Position() const { return d_->pos.load(); }
 double Player::Duration() const { return d_->dur.load(); }
 
 void SetEvenVolume(bool on) { g_even = on; }
+
+void StartPauseWatch(uintptr_t gameBase) {
+    static std::once_flag once;
+    std::call_once(once, [gameBase] { std::thread(PauseThread, gameBase).detach(); });
+}
 
 }  // namespace spatial

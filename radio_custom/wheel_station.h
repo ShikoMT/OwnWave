@@ -8,6 +8,7 @@
 // Llamar a Tick() desde el hilo de scripts del juego (ScriptMain), unas veces por segundo.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace wheel {
@@ -25,6 +26,8 @@ bool OnWheel();
 bool IsCurrent();
 // Ya no se va a intentar (version distinta del juego, o fallo varias veces).
 bool GaveUp();
+// Donde esta cargado el juego (0 si todavia no se encontro).
+uintptr_t GameBase();
 
 // Nombre que se ve en la rueda (UTF-8). Se puede cambiar en cualquier momento.
 void SetName(const std::string& name);

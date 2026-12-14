@@ -615,3 +615,7 @@ bool GameSliders(int out[6]) {
 }
 
 }  // namespace wheel
+
+namespace wheel {
+uintptr_t GameBase() { return g_game; }
+}  // namespace wheel
