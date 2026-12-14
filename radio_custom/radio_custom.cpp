@@ -22,6 +22,7 @@
 #include "wheel_station.h"
 #include "wheel_logo.h"
 #include "spatial.h"
+#include "radio_ui.h"
 
 #include <shvi/shvi.hpp>
 #include <shvi/natives_full.hpp>
@@ -2225,6 +2226,7 @@ void AudioThread() {
 
     // Tarjeta del tema. Si todavia se ve la de la radio, queda esperando.
     auto showTrack = [&](const Station& s, card::Image img, const std::wstring& title, const std::wstring& artist) {
+        radioui::SetTrack(Utf8(title), Utf8(artist));  // OwnWave 2: titulo y artista en la rueda del juego
         card::Content c;
         c.kicker = Upper(shownName(s));
         c.title = title;
@@ -3056,6 +3058,15 @@ void ScriptMain(void*) {
     float mixL = 0, mixR = 0, mixM = 0;
     ULONGLONG lastFrame = GetTickCount64();
     std::string lastDuck;
+    // OwnWave 2: radio portatil / parlante en nuestra emisora (suena desde donde la prendiste).
+    const bool haveRetune = shvi::native_exists("IS_RADIO_RETUNING");
+    int lastStationIdx = -1;
+    bool footOursNow = false;
+    bool portOn = false, portPending = false, portPrevPreview = false, portOff = false, portPrevOffState = false, portAnchored = false;
+    radioui::Power portPrevPrompt = radioui::Power::Unknown;
+    ULONGLONG portIdleSince = 0, portStarted = 0;
+    float portX = 0, portY = 0, portZ = 0, portDist = 1e9f;
+    unsigned portVolume = 100;
     for (;;) {
         // --- menu (se rearma si cambio la lista de radios)
         if (uint64_t v = g_radiosVersion.load(); v != menuVersion) {
@@ -3127,6 +3138,7 @@ void ScriptMain(void*) {
             auto ped = PLAYER_PED_ID();
             inVehicle = IS_PED_IN_ANY_VEHICLE(ped, false, false, false);
             int station = GET_PLAYER_RADIO_STATION_INDEX();
+            lastStationIdx = station;
             int count = haveCount ? GET_NUM_UNLOCKED_RADIO_STATIONS() : -1;
             if (inVehicle && station != lastStation) {
                 OwLog(a, ("ownwave: estacion de radio del juego = " + std::to_string(station) +
@@ -3147,6 +3159,7 @@ void ScriptMain(void*) {
                 if (!wantName.empty() && wantName != wheelName) {
                     wheelName = wantName;
                     wheel::SetName(wheelName);
+                    radioui::SetLabel(wheelName);
                 }
             }
             const bool useWheel = g_wheelStation && wheel::OnWheel();
@@ -3244,8 +3257,18 @@ void ScriptMain(void*) {
             // Las apps solo pueden sonar desde el auto si su sonido pasa por OwnWave.
             const bool parkedOk = parked && (!g_curIsApp || spatial::Capturing());
             const bool parkedNear = parkedOk && parkedDist < g_range + 10;
-            g_wantPlay = (inVehicle && onOurs) || footOurs || parkedNear;
-            listening = inVehicle || footOurs;
+            if (useWheel && !radioui::Installed()) {
+                static bool tried = false;
+                if (!tried) {
+                    tried = true;
+                    radioui::SetLabel(wheelName);
+                    radioui::Install([](const std::string& s) { QueueLog(s); });
+                }
+            }
+            const bool portNear = portOn && portAnchored && portDist < g_range + 10;
+            g_wantPlay = (inVehicle && onOurs) || footOurs || parkedNear || portNear;
+            listening = inVehicle || footOurs || portOn;
+            footOursNow = footOurs;
             // Charlas y escenas: baja la musica para que se entienda.
             duck = 1.0f;
             std::string why;
@@ -3267,30 +3290,102 @@ void ScriptMain(void*) {
             if (!help.empty()) ShowHelp(help);
         }
 
+        // --- OwnWave 2: radio portatil / parlante (como LARP-SpotifyRadio): a pie, sin emisora propia del
+        // jugador, y la pantalla del aparato muestra la nuestra un momento -> suena desde ahi.
+        {
+            const ULONGLONG t = GetTickCount64();
+            const bool onFoot = !inVehicle;
+            radioui::SetPortableWatch(onFoot && radioui::Installed());
+            radioui::Tick(false);
+            const auto h = radioui::Current();
+            const bool tunerIdle = lastStationIdx < 0 || lastStationIdx >= 255;
+            const bool retuning = haveRetune && IS_RADIO_RETUNING();
+            const bool idle = onFoot && tunerIdle && !retuning && !footOursNow && radioui::Installed();
+            const bool candidate = idle && h.station == radioui::Station::Ours;
+            // Encender / apagar: el boton dice "Encender" = esta apagada.
+            if (!candidate) {
+                portOff = false;
+                portPrevPrompt = radioui::Power::Unknown;
+            } else {
+                if (h.prompt == radioui::Power::TurnOn) portOff = true;
+                else if (h.prompt == radioui::Power::TurnOff && portPrevPrompt == radioui::Power::TurnOn) portOff = false;
+                portPrevPrompt = h.prompt;
+            }
+            const bool off = portOff || h.styleOff;
+            const bool preview = candidate && !off;
+            const bool resume = candidate && portPrevOffState && !off && portAnchored;
+            portPrevOffState = candidate && off;
+            const bool rising = preview && !portPrevPreview;
+            portPrevPreview = preview;
+            bool placed = false;
+            const bool wasOn = portOn;
+            if (!idle) {
+                portIdleSince = 0;
+                portPending = portOn = false;
+            } else {
+                if (!portIdleSince) portIdleSince = t;
+                if (resume && preview && !portOn) {
+                    portPending = false;
+                    portOn = true;
+                } else {
+                    if (!preview) portPending = portOn = false;
+                    else if (rising && t - portIdleSince >= 800) {
+                        portPending = true;
+                        portStarted = t;
+                    }
+                    if (portPending && t - portStarted >= 650) {
+                        portPending = false;
+                        portOn = placed = true;
+                    }
+                }
+            }
+            if (candidate && h.volume) portVolume = h.volume;
+            if (!candidate && !portOn) portVolume = 100;
+            if (!portOn && !candidate) portAnchored = false;
+            if (placed) {
+                auto me = GET_ENTITY_COORDS(PLAYER_PED_ID(), true);
+                portX = me.x;
+                portY = me.y;
+                portZ = me.z;
+                portAnchored = true;
+            }
+            if (portOn != wasOn)
+                OwLog(a, portOn ? (placed ? "ownwave2: radio portatil en nuestra emisora: suena desde ahi" : "ownwave2: radio portatil prendida de nuevo")
+                                : "ownwave2: radio portatil: deja de sonar");
+            static unsigned loggedVolume = 0;
+            if (portOn && portVolume != loggedVolume) {
+                loggedVolume = portVolume;
+                OwLog(a, ("ownwave2: radio portatil, volumen " + std::to_string(portVolume)).c_str());
+            }
+        }
+
         // --- OwnWave 2: volumen y lado segun donde estas (cada cuadro, suave)
         {
             float tl = 0, tr = 0, tm = 0, pl = 1, pr = 1, pm = 0;
-            if (!inVehicle && parked && !listening) {  // la distancia se mide siempre, para volver a sonar al acercarte
-                {
-                    auto ped = PLAYER_PED_ID();
-                    auto me = GET_ENTITY_COORDS(ped, true);
-                    auto car = GET_ENTITY_COORDS(parkedCar, true);
-                    float dx = car.x - me.x, dy = car.y - me.y, dz = car.z - me.z;
-                    parkedDist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    float g = std::clamp(1.0f - parkedDist / g_range, 0.0f, 1.0f);
-                    g *= g;
-                    float pan = 0;
-                    float flat = std::sqrt(dx * dx + dy * dy);
-                    if (haveCamRot && flat > 0.5f) {
-                        auto rot = GET_FINAL_RENDERED_CAM_ROT(2);
-                        float h = rot.z * 3.14159265f / 180.0f;
-                        pan = std::clamp((dx * std::cos(h) + dy * std::sin(h)) / flat, -1.0f, 1.0f);  // + = a la derecha
-                        pan *= std::min(1.0f, flat / 3.0f);  // pegado al auto, centrado
-                    }
-                    pl = g * (pan > 0 ? 1.0f - 0.75f * pan : 1.0f);
-                    pr = g * (pan < 0 ? 1.0f + 0.75f * pan : 1.0f);
-                    pm = 0.85f;  // desde afuera: mas apagado
+            // Sonido que sale de un punto: ganancia por distancia y lado segun la camara.
+            auto fromPoint = [&](float x, float y, float z, float& dist, float scale, float muffle) {
+                auto me = GET_ENTITY_COORDS(PLAYER_PED_ID(), true);
+                float dx = x - me.x, dy = y - me.y, dz = z - me.z;
+                dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                float g = std::clamp(1.0f - dist / g_range, 0.0f, 1.0f);
+                g *= g * scale;
+                float pan = 0;
+                float flat = std::sqrt(dx * dx + dy * dy);
+                if (haveCamRot && flat > 0.5f) {
+                    auto rot = GET_FINAL_RENDERED_CAM_ROT(2);
+                    float hd = rot.z * 3.14159265f / 180.0f;
+                    pan = std::clamp((dx * std::cos(hd) + dy * std::sin(hd)) / flat, -1.0f, 1.0f);  // + = a la derecha
+                    pan *= std::min(1.0f, flat / 3.0f);  // pegado, centrado
                 }
+                pl = g * (pan > 0 ? 1.0f - 0.75f * pan : 1.0f);
+                pr = g * (pan < 0 ? 1.0f + 0.75f * pan : 1.0f);
+                pm = muffle;
+            };
+            if (portOn && portAnchored && !inVehicle) {
+                fromPoint(portX, portY, portZ, portDist, portVolume / 100.0f, 0.0f);
+            } else if (!inVehicle && parked && !listening) {  // la distancia se mide siempre, para volver a sonar al acercarte
+                auto car = GET_ENTITY_COORDS(parkedCar, true);
+                fromPoint(car.x, car.y, car.z, parkedDist, 1.0f, 0.85f);  // desde afuera del auto: mas apagado
             }
             if (inVehicle || g_wantPlay) {
                 tl = pl;
