@@ -253,7 +253,7 @@ namespace OwnWave
             return false;
         }
 
-        public bool LoaderOk { get { return IsShviLoader(Path.Combine(Dir, "xinput1_4.dll")) || IsShviLoader(Path.Combine(Dir, "version.dll")); } }
+        public bool LoaderOk { get { return IsShviLoader(Path.Combine(Dir, "hid.dll")) || IsShviLoader(Path.Combine(Dir, "xinput1_4.dll")); } }
 
         // "version.dll (OptiScaler)": el archivo y de que programa es, para los mensajes.
         public static string DescribeDll(string p)
@@ -389,35 +389,40 @@ namespace OwnWave
             Directory.CreateDirectory(Path.Combine(Shvi, "natives"));
             Directory.CreateDirectory(Plugins);
 
-            // ScriptHook VI: el cargador (xinput1_4.dll, o version.dll si otro cargador como VISE ya usa xinput1_4.dll) y el nucleo.
-            string loader = Path.Combine(Dir, "xinput1_4.dll");
+            // ScriptHook VI: el cargador principal es hid.dll (no choca con VISE en xinput1_4.dll, OptiScaler en dxgi.dll ni MFG en winmm.dll).
+            // Si otro mod ya usa hid.dll, cae a xinput1_4.dll.
+            string loaderH = Path.Combine(Dir, "hid.dll");
+            string loaderX = Path.Combine(Dir, "xinput1_4.dll");
             string loaderV = Path.Combine(Dir, "version.dll");
-            if (File.Exists(loader) && !IsShviLoader(loader) && File.Exists(loaderV) && !IsShviLoader(loaderV))
+            // Limpiar version.dll viejo de ScriptHook VI (vodka no lo importa directo y vodka-launcher lo cargaba al pedo).
+            if (IsShviLoader(loaderV))
+            {
+                try { File.Delete(loaderV); }
+                catch { log.AppendLine(L.T("Aviso: no se pudo borrar el version.dll viejo (cerrá el launcher de vodka si sigue abierto).", "Note: couldn't remove the old version.dll (close the vodka launcher if it's still open).")); }
+            }
+            bool hidFree = !File.Exists(loaderH) || IsShviLoader(loaderH);
+            bool xinputFree = !File.Exists(loaderX) || IsShviLoader(loaderX);
+            if (!hidFree && !xinputFree)
                 throw new Exception(L.T("No se puede activar ScriptHook VI: los dos archivos que usa ya son de otros mods: ", "ScriptHook VI can't be enabled: both files it uses already belong to other mods: ") +
-                    DescribeDll(loader) + L.T(" y ", " and ") + DescribeDll(loaderV) + L.T(".\nSacá o renombrá uno de los dos (o pasale a quien te ayuda el \"Copiar diagnóstico\").", ".\nRemove or rename one of them (or send \"Copy diagnostics\" to whoever helps you)."));
-            bool useVersion = IsShviLoader(loaderV) || (File.Exists(loader) && !IsShviLoader(loader) && !File.Exists(loaderV));
-            if (useVersion)
+                    DescribeDll(loaderH) + L.T(" y ", " and ") + DescribeDll(loaderX) + L.T(".\nSacá o renombrá uno de los dos (o pasale a quien te ayuda el \"Copiar diagnóstico\").", ".\nRemove or rename one of them (or send \"Copy diagnostics\" to whoever helps you)."));
+            if (hidFree)
             {
-                if (!IsShviLoader(loaderV))
-                    log.AppendLine(L.T("Ya hay otro cargador en xinput1_4.dll (por ejemplo VISE): ScriptHook VI se instala como version.dll para que anden los dos.", "Another loader already uses xinput1_4.dll (VISE, for example): ScriptHook VI is installed as version.dll so both work."));
-                WriteIfDifferent(loaderV, Res.Get("ow.loaderv"));
-                // si tambien quedo el xinput1_4.dll de ScriptHook VI, sobra: se carga una sola vez
-                if (IsShviLoader(loader))
+                WriteIfDifferent(loaderH, Res.Get("ow.loaderh"));
+                // si quedo un xinput1_4.dll viejo de ScriptHook VI, sacarlo para que no se cargue dos veces
+                if (IsShviLoader(loaderX))
                 {
-                    File.Delete(loader);
-                    string old = loader + ".antes-de-ownwave";
-                    if (File.Exists(old)) File.Move(old, loader);
+                    File.Delete(loaderX);
+                    string old = loaderX + ".antes-de-ownwave";
+                    if (File.Exists(old)) File.Move(old, loaderX);
                 }
-                log.AppendLine(L.T("Cargador de ScriptHook VI: version.dll.", "ScriptHook VI loader: version.dll."));
+                log.AppendLine(L.T("Cargador de ScriptHook VI: hid.dll.", "ScriptHook VI loader: hid.dll."));
             }
-            var ourLoader = Res.Get("ow.loader");
-            if (!useVersion && File.Exists(loader) && !IsShviLoader(loader))
+            else
             {
-                string bak = loader + ".antes-de-ownwave";
-                if (!File.Exists(bak)) File.Copy(loader, bak);
-                log.AppendLine(L.T("Habia otro xinput1_4.dll: quedo guardado como xinput1_4.dll.antes-de-ownwave.", "There was another xinput1_4.dll: it was saved as xinput1_4.dll.antes-de-ownwave."));
+                log.AppendLine(L.T("Ya hay otro mod en hid.dll: ScriptHook VI se instala como xinput1_4.dll.", "Another mod already uses hid.dll: ScriptHook VI is installed as xinput1_4.dll."));
+                WriteIfDifferent(loaderX, Res.Get("ow.loader"));
+                log.AppendLine(L.T("Cargador de ScriptHook VI: xinput1_4.dll.", "ScriptHook VI loader: xinput1_4.dll."));
             }
-            if (!useVersion) WriteIfDifferent(loader, ourLoader);
             string core = Path.Combine(Shvi, "shvi_core.dll");
             var ourCore = Res.Get("ow.core");
             if (File.Exists(core) && !File.ReadAllBytes(core).SequenceEqual(ourCore))
@@ -487,8 +492,10 @@ namespace OwnWave
             catch { log.AppendLine(L.T("No se pudo borrar ownwave_youtube (el juego esta abierto?).", "Couldn't delete ownwave_youtube (is the game open?).")); }
             if (alsoShvi)
             {
+                string loaderH = Path.Combine(Dir, "hid.dll");
+                if (IsShviLoader(loaderH)) { File.Delete(loaderH); log.AppendLine(L.T("ScriptHook VI desactivado (hid.dll).", "ScriptHook VI disabled (hid.dll).")); }
                 string loaderV = Path.Combine(Dir, "version.dll");
-                if (IsShviLoader(loaderV)) { File.Delete(loaderV); log.AppendLine(L.T("ScriptHook VI desactivado (version.dll).", "ScriptHook VI disabled (version.dll).")); }
+                if (IsShviLoader(loaderV)) { try { File.Delete(loaderV); log.AppendLine(L.T("ScriptHook VI desactivado (version.dll).", "ScriptHook VI disabled (version.dll).")); } catch { } }
                 string loader = Path.Combine(Dir, "xinput1_4.dll");
                 if (IsShviLoader(loader))
                 {
@@ -1868,28 +1875,29 @@ namespace OwnWave
         }
 
 #if OWTEST
-        // Prueba de los cargadores: carpeta vacia, otro cargador en xinput1_4.dll (VISE), y ScriptHook VI ya como version.dll.
+        // Prueba de los cargadores: carpeta vacia, con VISE, migracion desde version.dll o xinput1_4.dll, otro hid.dll, y ambos ocupados.
         static void LoaderTest(string outDir)
         {
             var log = new StringBuilder();
             Install.RadiosOverride = Path.Combine(outDir, "radios");
-            string[] cases = { "vacia", "con_vise", "shvi_version", "shvi_doble" };
+            string[] cases = { "vacia", "con_vise", "shvi_version", "shvi_xinput", "con_otro_hid", "ambos_ocupados" };
             foreach (var c in cases)
             {
                 string d = Path.Combine(outDir, c);
                 if (Directory.Exists(d)) Directory.Delete(d, true);
                 Directory.CreateDirectory(d);
                 File.WriteAllText(Path.Combine(d, "vodka.exe"), "x");
-                if (c == "con_vise") File.WriteAllText(Path.Combine(d, "xinput1_4.dll"), "VISE loader vise_core.dll");
-                if (c == "shvi_version" || c == "shvi_doble") File.WriteAllBytes(Path.Combine(d, "version.dll"), Res.Get("ow.loaderv"));
-                if (c == "shvi_doble") File.WriteAllBytes(Path.Combine(d, "xinput1_4.dll"), Res.Get("ow.loader"));
+                if (c == "con_vise" || c == "ambos_ocupados") File.WriteAllText(Path.Combine(d, "xinput1_4.dll"), "VISE loader vise_core.dll");
+                if (c == "shvi_version") File.WriteAllBytes(Path.Combine(d, "version.dll"), Res.Get("ow.loader"));
+                if (c == "shvi_xinput") File.WriteAllBytes(Path.Combine(d, "xinput1_4.dll"), Res.Get("ow.loader"));
+                if (c == "con_otro_hid" || c == "ambos_ocupados") File.WriteAllText(Path.Combine(d, "hid.dll"), "Otro mod hid");
                 var inst = new Install { Dir = d };
-                Func<string> state = () => "xinput1_4=" + Kind(Path.Combine(d, "xinput1_4.dll")) + " version=" + Kind(Path.Combine(d, "version.dll"));
+                Func<string> state = () => "hid=" + Kind(Path.Combine(d, "hid.dll")) + " xinput1_4=" + Kind(Path.Combine(d, "xinput1_4.dll")) + " version=" + Kind(Path.Combine(d, "version.dll"));
                 log.AppendLine("== " + c + " | antes: " + state());
                 try
                 {
                     inst.DoInstall(null);
-                    log.AppendLine("   instalado: " + state());
+                    log.AppendLine("   instalado: " + state() + " LoaderOk=" + inst.LoaderOk);
                     inst.DoUninstall(true);
                     log.AppendLine("   desinstalado: " + state());
                 }

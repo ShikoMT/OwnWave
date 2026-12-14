@@ -578,28 +578,8 @@ bool IsCurrent() {
 
 bool GaveUp() { return g_gaveUp; }
 
-// Diagnostico: bytes del administrador de radio y de la emisora propia que cambian pocas veces.
-// Un contador por byte descarta los que cambian todo el tiempo (relojes, posiciones de audio).
 void WatchChanges(const char* why) {
-    constexpr uint32_t kMgrBytes = 0x1000;
-    static uint8_t prev[kMgrBytes + kStationSize];
-    static uint8_t changes[kMgrBytes + kStationSize];
-    static bool have = false;
-    static int logged = 0;
-    uintptr_t mgr = Manager();
-    if (!mgr || !g_built || logged > 400) return;
-    uint8_t cur[kMgrBytes + kStationSize];
-    if (!Read(mgr, cur, kMgrBytes) || !Read(Ours(), cur + kMgrBytes, kStationSize)) return;
-    if (have) {
-        for (uint32_t i = 0; i < sizeof cur; ++i) {
-            if (cur[i] == prev[i] || changes[i] == 0xFF) continue;
-            if (++changes[i] <= 6 && logged++ <= 400)
-                Log("cambio (%s) %s+%03X: %02X -> %02X", why, i < kMgrBytes ? "admin" : "emisora",
-                    i < kMgrBytes ? i : i - kMgrBytes, prev[i], cur[i]);
-        }
-    }
-    memcpy(prev, cur, sizeof cur);
-    have = true;
+    (void)why;
 }
 
 void SetName(const std::string& name) {
