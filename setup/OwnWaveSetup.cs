@@ -945,6 +945,8 @@ namespace OwnWave
         ComboBox appCombo, cardStyle, cardPos, cardSize;
         Stepper cardSecs, spatialRange;
         TextBox sinkName;
+        Control spCard;
+        Button vbBtn;
 
         [DllImport("winmm.dll")] static extern uint waveOutGetNumDevs();
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -981,9 +983,10 @@ namespace OwnWave
         {
             if (sinkStatus == null || sinkName == null) return;
             string s = sinkName.Text.Trim();
+            bool needVb = false;
             if (!captureApps.Checked)
             {
-                sinkStatus.Text = L.T("Las apps suenan directo (sin efecto de distancia).", "Apps play directly (no distance effect).");
+                sinkStatus.Text = L.T("Spotify suena directo (sin efecto de distancia).", "Spotify plays directly (no distance effect).");
                 sinkStatus.ForeColor = Theme.Dim;
             }
             else if (HasAudioOutput(s))
@@ -993,9 +996,12 @@ namespace OwnWave
             }
             else
             {
-                sinkStatus.Text = L.T("No se detectó esa salida (instala VB-Cable o usa directo).", "Output not detected (install VB-Cable or play directly).");
+                sinkStatus.Text = L.T("Para que Spotify suene a distancia, instalá VB-Cable (gratis):", "For Spotify distance audio, install VB-Cable (free):");
                 sinkStatus.ForeColor = Theme.Dim;
+                needVb = true;
             }
+            if (vbBtn != null) vbBtn.Visible = needVb;
+            if (spCard != null) spCard.Height = needVb ? 226 : 182;
         }
         // Teclas
         readonly ComboBox[] keyCombos = new ComboBox[12];
@@ -1041,6 +1047,7 @@ namespace OwnWave
             content.Resize += (s, e) => placeVer();
             Shown += (s, e) => placeVer();
             Shown += (s, e) => StartUpdateCheck();
+            Activated += (s, e) => UpdateSinkStatus();
             placeVer();
             transition = new PageTransition { Visible = false, Dock = DockStyle.Fill };
             content.Controls.Add(transition);
@@ -1706,16 +1713,23 @@ namespace OwnWave
                 Application.Restart();
             };
 
-            var sp = UI.Card(p, 418, 428, 368, 178);
+            var sp = UI.Card(p, 418, 428, 368, 182);
+            spCard = sp;
             UI.Label(sp, L.T("Sonido en el juego", "In-game sound"), 22, 16, UI.H2, Theme.Text);
             evenVol = UI.Check(sp, L.T("Volumen parejo entre temas", "Even volume across songs"), 22, 48);
             UI.Label(sp, L.T("Alcance desde afuera (m)", "Outside range (m)"), 22, 82, UI.Body, Theme.Dim);
             spatialRange = new Stepper { Left = 220, Top = 74, Width = 120, Minimum = 5, Maximum = 200, Font = UI.Body };
             sp.Controls.Add(spatialRange);
-            captureApps = UI.Check(sp, L.T("Spotify / YT Music por el mod", "Route Spotify / YT Music through mod"), 22, 108);
+            captureApps = UI.Check(sp, L.T("Spotify / App de musica por el mod", "Route Spotify / Music app through mod"), 22, 108);
             UI.Label(sp, L.T("Salida muda", "Silent output"), 22, 138, UI.Small, Theme.Dim);
             sinkName = UI.Text(sp, 118, 133, 222);
             sinkStatus = UI.Label(sp, "", 22, 158, UI.Small, Theme.Dim);
+            vbBtn = UI.Button(sp, L.T("Descargar VB-Cable", "Download VB-Cable"), 22, 180, 178, false, (s, e) =>
+            {
+                try { Process.Start("https://vb-audio.com/Cable/"); } catch { }
+            });
+            vbBtn.Height = 32;
+            vbBtn.Visible = false;
             captureApps.CheckedChanged += (s, e) => UpdateSinkStatus();
             sinkName.TextChanged += (s, e) => UpdateSinkStatus();
         }

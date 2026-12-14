@@ -16,12 +16,13 @@
 
 ## ✨ Qué hace
 
-- 📻 **Una emisora más en la rueda de radio**, con tu nombre y tu portada.
-- 🎵 **Tu música local** (mp3, m4a, flac…): cada carpeta es una radio. La música no se copia ni se mueve.
-- 🟢 **Spotify y YouTube Music**: pegás el link de una playlist y se abre de fondo, sin tapar el juego.
+- 📻 **Una emisora más en la rueda de radio**, con tu nombre, portada y título del tema.
+- 🚗 **Sonido espacial en el juego**: al bajarte del auto la música sigue sonando desde afuera (baja con la distancia y panea con la cámara), funciona en la radio portátil, se silencia en pausa/mapa y baja en charlas y cinemáticas.
+- 🎵 **Tu música local y playlists de YouTube Music** (sin navegador ni programas extra): cada carpeta o playlist de YouTube es una radio con volumen parejo entre temas.
+- 🟢 **Spotify y *"App de música"***: funciona directo, y si instalás [VB-Cable](https://vb-audio.com/Cable/) (gratis) también suena con efecto espacial desde el auto y la radio portátil.
 - 🎛️ **Todo desde el pad numérico**: cambiar de radio y de tema, pausa, volumen, aleatorio y repetir.
 - 🪟 **Menú dentro del juego** y una tarjeta con el tema que está sonando.
-- 🧰 **Instalador con todo incluido**: trae ScriptHook VI, detecta otros mods (como VISE) y se actualiza solo.
+- 🧰 **Instalador con todo incluido**: trae ScriptHook VI (`hid.dll`, sin chocar con VISE, OptiScaler ni MFG Unlocker) y se actualiza solo.
 
 <p align="center">
   <img src="docs/img/menu_juego.png" alt="Menú dentro del juego" width="360">
@@ -37,6 +38,8 @@
 4. Abrí el juego, prendé **Bloq Num** y apretá **Num /** para abrir el menú.
 
 Cuando sale una versión nueva, el Setup te avisa al abrirlo y se actualiza con un clic.
+
+> **Sonido a distancia con Spotify (opcional):** la música local y las playlists de YouTube Music ya suenan desde el auto y la radio portátil sin instalar nada extra. Si querés ese mismo efecto de distancia también para **Spotify**, instalá [VB-Cable](https://vb-audio.com/Cable/) (gratis) — el Setup lo detecta automáticamente en **Opciones → Sonido en el juego** (y si no lo tenés, te muestra el botón para descargarlo).
 
 <p align="center">
   <img src="docs/img/setup_instalar.png" alt="OwnWave Setup: instalar" width="49%">
