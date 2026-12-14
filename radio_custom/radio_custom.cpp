@@ -303,6 +303,7 @@ void LoadConfig() {
     g_sinkName = ReadIni(g_ini, L"radio", L"ow2_salida_muda", L"CABLE Input");
     g_captureApps = IniInt(L"ow2_apps", 1) != 0;
     g_range = static_cast<float>(std::clamp(IniInt(L"ow2_distancia", 35), 5, 200));
+    spatial::SetEvenVolume(IniInt(L"ow2_volumen_parejo", 1) != 0);
     g_shuffle = IniInt(L"aleatorio", 1) != 0;
     g_enabled = IniInt(L"encendida_al_inicio", 1) != 0;
     g_showCard = IniInt(L"mostrar_tarjeta", IniInt(L"mostrar_titulos", 1)) != 0;
@@ -1012,23 +1013,6 @@ bool SendYtMusicKey(wchar_t ch) {
 
 // ------------------------------------------------------------------ OwnWave 2: mezcla segun el juego
 
-// Volumen y balance del reproductor de Windows con lo que pide el juego (distancia, lado, charlas).
-void ApplyMix(MediaPlayer& p, double& lastVol, double& lastBal) {
-    double vol = 0, bal = 0;
-    spatial::ForPlayer(g_volume.load() / 100.0, vol, bal);
-    try {
-        if (std::abs(vol - lastVol) > 0.002) {
-            p.Volume(vol);
-            lastVol = vol;
-        }
-        if (std::abs(bal - lastBal) > 0.01) {
-            p.AudioBalance(bal);
-            lastBal = bal;
-        }
-    } catch (...) {
-    }
-}
-
 // El .exe de una app segun lo elegido en la radio ("spotify", "youtube"...). Vacio si no se sabe.
 std::wstring ExeOfMatch(const std::wstring& match) {
     std::wstring m = Lower(match);
@@ -1054,15 +1038,13 @@ public:
             std::sort(files_.begin(), files_.end());
         }
         if (files_.empty()) return;
-        player_ = MediaPlayer();
-        player_.AudioCategory(MediaPlayerAudioCategory::GameMedia);
-        player_.CommandManager().IsEnabled(false);
-        player_.MediaEnded([this](auto&&, auto&&) { ended_ = true; });
-        player_.MediaFailed([this](auto&&, MediaPlayerFailedEventArgs const& e) {
-            QueueLog("no se pudo reproducir: " + Utf8(std::wstring(e.ErrorMessage())));
+        player_ = std::make_unique<spatial::Player>();
+        player_->onEnded = [this] { ended_ = true; };
+        player_->onFailed = [this](const std::string& e) {
+            QueueLog("no se pudo reproducir: " + e);
             failed_ = true;
             ended_ = true;
-        });
+        };
         mixVol_ = mixBal_ = -9;
         Load(0);
     }
@@ -1070,13 +1052,13 @@ public:
     // Devuelve true si cambio el tema (para mostrar la tarjeta).
     bool Tick(bool want, int next, int prev) {
         if (!player_ || files_.empty()) return false;
-        ApplyMix(player_, mixVol_, mixBal_);
+        player_->SetVolume(g_volume.load() / 100.0);
         size_t n = files_.size();
         bool changed = false;
         bool ended = ended_.exchange(false), failed = failed_.exchange(false);
         if (ended && !failed && g_repeat == 2 && next == 0 && prev == 0) {  // repetir el tema
             Load(index_);
-            if (want) player_.Play();
+            if (want) player_->Play();
         } else if (ended || next > 0) {
             Load((index_ + std::max(next, 1)) % n);
             changed = true;
@@ -1084,12 +1066,12 @@ public:
             Load((index_ + n - (prev % n)) % n);
             changed = true;
         }
-        if (changed && want) player_.Play();
+        if (changed && want) player_->Play();
         if (want && !playing_) {
-            player_.Play();
+            player_->Play();
             playing_ = true;
         } else if (!want && playing_) {
-            player_.Pause();
+            player_->Pause();
             playing_ = false;
         }
         return changed;
@@ -1111,8 +1093,7 @@ public:
     }
 
     void Stop() {
-        if (player_) player_.Close();
-        player_ = nullptr;
+        player_.reset();
         playing_ = false;
         files_.clear();
     }
@@ -1124,9 +1105,8 @@ public:
         pos = dur = 0;
         if (!player_) return;
         try {
-            auto ps = player_.PlaybackSession();
-            pos = std::chrono::duration<double>(ps.Position()).count();
-            dur = std::chrono::duration<double>(ps.NaturalDuration()).count();
+            pos = player_->Position();
+            dur = player_->Duration();
         } catch (...) {
         }
     }
@@ -1136,17 +1116,17 @@ private:
     void Load(size_t i) {
         index_ = i;
         try {
-            auto file = StorageFile::GetFileFromPathAsync(files_[i].wstring()).get();
-            player_.Source(MediaSource::CreateFromStorageFile(file));
-        } catch (hresult_error const& e) {
-            QueueLog("no se pudo abrir " + Utf8(files_[i].filename().wstring()) + ": " + Utf8(std::wstring(e.message())));
+            std::string why;
+            if (!player_->Open(files_[i].wstring(), why)) throw std::runtime_error(why);
+        } catch (std::exception const& e) {
+            QueueLog("no se pudo abrir " + Utf8(files_[i].filename().wstring()) + ": " + e.what());
             ended_ = true;
         }
     }
 
     std::vector<fs::path> files_;
     size_t index_ = 0;
-    MediaPlayer player_{nullptr};
+    std::unique_ptr<spatial::Player> player_;
     std::atomic<bool> ended_{false};
     std::atomic<bool> failed_{false};
     bool playing_ = false;
@@ -1676,15 +1656,13 @@ public:
         g_yt.cv.notify_all();
         YtLog("youtube: radio " + Utf8(s.name) + ", " + std::to_string(entries_.size()) + " temas guardados" +
               (order_.empty() ? std::string() : ", arranca con " + Utf8(order_[index_].id) + (YtCached(order_[index_].id).empty() ? " (hay que bajarlo)" : " (ya bajado)")));
-        player_ = MediaPlayer();
-        player_.AudioCategory(MediaPlayerAudioCategory::GameMedia);
-        player_.CommandManager().IsEnabled(false);
-        player_.MediaEnded([this](auto&&, auto&&) { ended_ = true; });
-        player_.MediaFailed([this](auto&&, MediaPlayerFailedEventArgs const& e) {
-            YtLog("youtube: no se pudo reproducir: " + Utf8(std::wstring(e.ErrorMessage())));
+        player_ = std::make_unique<spatial::Player>();
+        player_->onEnded = [this] { ended_ = true; };
+        player_->onFailed = [this](const std::string& e) {
+            YtLog("youtube: no se pudo reproducir: " + e);
             failed_ = true;
             ended_ = true;
-        });
+        };
         mixVol_ = mixBal_ = -9;
         loaded_.clear();
         waitSince_ = 0;
@@ -1692,8 +1670,7 @@ public:
     }
 
     void Stop() {
-        if (player_) player_.Close();
-        player_ = nullptr;
+        player_.reset();
         playing_ = false;
         entries_.clear();
         order_.clear();
@@ -1736,7 +1713,7 @@ public:
             }
             return false;
         }
-        ApplyMix(player_, mixVol_, mixBal_);
+        player_->SetVolume(g_volume.load() / 100.0);
         const size_t n = order_.size();
         const bool ended = ended_.exchange(false), failed = failed_.exchange(false);
         if (ended) {
@@ -1748,7 +1725,7 @@ public:
         bool moved = false;
         if (ended && !failed && g_repeat == 2 && next == 0 && prev == 0 && !loaded_.empty()) {  // repetir el tema
             Load(YtCached(loaded_));
-            if (want) player_.Play();
+            if (want) player_->Play();
         } else if (ended || next > 0) {
             index_ = (index_ + std::max(next, 1)) % n;
             moved = true;
@@ -1759,7 +1736,7 @@ public:
         if (moved) {
             loaded_.clear();
             waitSince_ = 0;
-            if (playing_) player_.Pause();
+            if (playing_) player_->Pause();
             playing_ = false;
         }
         bool changed = false;
@@ -1776,7 +1753,7 @@ public:
                     std::error_code ec;
                     fs::last_write_time(f, fs::file_time_type::clock::now(), ec);  // la cache borra primero lo que no suena hace mas
                     if (want) {
-                        player_.Play();
+                        player_->Play();
                         playing_ = true;
                     }
                 }
@@ -1800,10 +1777,10 @@ public:
         }
         if (!loaded_.empty()) {
             if (want && !playing_) {
-                player_.Play();
+                player_->Play();
                 playing_ = true;
             } else if (!want && playing_) {
-                player_.Pause();
+                player_->Pause();
                 playing_ = false;
             }
         }
@@ -1847,9 +1824,8 @@ public:
         pos = dur = 0;
         if (!player_ || loaded_.empty()) return;
         try {
-            auto ps = player_.PlaybackSession();
-            pos = std::chrono::duration<double>(ps.Position()).count();
-            dur = std::chrono::duration<double>(ps.NaturalDuration()).count();
+            pos = player_->Position();
+            dur = player_->Duration();
         } catch (...) {
         }
     }
@@ -1858,11 +1834,11 @@ private:
     bool Load(const fs::path& f) {
         if (f.empty()) return false;
         try {
-            auto file = StorageFile::GetFileFromPathAsync(f.wstring()).get();
-            player_.Source(MediaSource::CreateFromStorageFile(file));
+            std::string why;
+            if (!player_->Open(f.wstring(), why)) throw std::runtime_error(why);
             return true;
-        } catch (hresult_error const& e) {
-            YtLog("youtube: no se pudo abrir " + Utf8(f.filename().wstring()) + ": " + Utf8(std::wstring(e.message())));
+        } catch (std::exception const& e) {
+            YtLog("youtube: no se pudo abrir " + Utf8(f.filename().wstring()) + ": " + e.what());
             ended_ = true;
             failed_ = true;
             return false;
@@ -1941,7 +1917,7 @@ private:
     bool gotList_ = false, listFailed_ = false, listWarned_ = false;
     std::wstring loaded_, warned_;
     ULONGLONG waitSince_ = 0;
-    MediaPlayer player_{nullptr};
+    std::unique_ptr<spatial::Player> player_;
     std::atomic<bool> ended_{false};
     std::atomic<bool> failed_{false};
     bool playing_ = false;
