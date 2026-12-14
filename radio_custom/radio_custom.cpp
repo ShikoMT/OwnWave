@@ -21,6 +21,7 @@
 #include "menu_render.h"
 #include "wheel_station.h"
 #include "wheel_logo.h"
+#include "spatial.h"
 
 #include <shvi/shvi.hpp>
 #include <shvi/natives_full.hpp>
@@ -232,6 +233,8 @@ bool IsBrowserMatch(const std::wstring& m) {
 std::wstring ExeOfAppId(std::wstring id) {
     id = Lower(id);
     if (id.find(L"spotify") != std::wstring::npos) return L"spotify";
+    if (id.find(L"ytmd") != std::wstring::npos || id.find(L"youtube-music-desktop") != std::wstring::npos)
+        return L"youtube-music-desktop-app";
     if (id.find(L"308046b0af4a39cb") != std::wstring::npos) return L"firefox";  // el id de Firefox
     for (const wchar_t* b : kBrowsers)
         if (id.find(b) != std::wstring::npos) return b;
@@ -239,6 +242,10 @@ std::wstring ExeOfAppId(std::wstring id) {
 }
 
 std::atomic<bool> g_enabled{true};
+// Opciones de OwnWave 2 (ownwave.ini, seccion [radio]).
+std::wstring g_sinkName = L"CABLE Input";  // ow2_salida_muda: salida que no se escucha, para las apps
+std::atomic<bool> g_captureApps{true};      // ow2_apps = 0: Spotify / YouTube Music suenan directo, como en OwnWave 1
+std::atomic<float> g_range{35.0f};          // ow2_distancia: hasta donde se oye el auto estacionado (metros)
 std::atomic<int> g_volume{30};
 std::atomic<bool> g_shuffle{true};
 std::atomic<bool> g_showCard{true};
@@ -293,6 +300,9 @@ void LoadConfig() {
     g_menuClassic = Lower(ReadIni(g_ini, L"radio", L"menu_estilo", L"ownwave")) == L"clasico";
     g_appName = ReadIni(g_ini, L"radio", L"app", L"spotify");
     g_volume = std::clamp(IniInt(L"volumen", 30), 0, 100);
+    g_sinkName = ReadIni(g_ini, L"radio", L"ow2_salida_muda", L"CABLE Input");
+    g_captureApps = IniInt(L"ow2_apps", 1) != 0;
+    g_range = static_cast<float>(std::clamp(IniInt(L"ow2_distancia", 35), 5, 200));
     g_shuffle = IniInt(L"aleatorio", 1) != 0;
     g_enabled = IniInt(L"encendida_al_inicio", 1) != 0;
     g_showCard = IniInt(L"mostrar_tarjeta", IniInt(L"mostrar_titulos", 1)) != 0;
@@ -491,6 +501,23 @@ struct Controls {
 std::vector<std::string> g_radioNames;
 std::atomic<int> g_radioIndex{0};
 std::atomic<uint64_t> g_radiosVersion{0};
+
+// OwnWave 2: todo lo del log tambien va a ownwave2_registro.txt (al lado del mod), empezando de nuevo en cada sesion.
+void OwLog(const shvi_api* a, const char* s) {
+    static std::mutex m;
+    static bool first = true;
+    {
+        std::lock_guard lock(m);
+        std::ofstream f(ModuleDir() + L"\\ownwave2_registro.txt", first ? std::ios::trunc : std::ios::app);
+        first = false;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char b[16];
+        std::snprintf(b, sizeof b, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+        f << b << s << "\n";
+    }
+    a->log(s);
+}
 
 void QueueLog(const std::string& s) {
     std::lock_guard lock(g_msgMutex);
@@ -983,6 +1010,36 @@ bool SendYtMusicKey(wchar_t ch) {
     return true;
 }
 
+// ------------------------------------------------------------------ OwnWave 2: mezcla segun el juego
+
+// Volumen y balance del reproductor de Windows con lo que pide el juego (distancia, lado, charlas).
+void ApplyMix(MediaPlayer& p, double& lastVol, double& lastBal) {
+    double vol = 0, bal = 0;
+    spatial::ForPlayer(g_volume.load() / 100.0, vol, bal);
+    try {
+        if (std::abs(vol - lastVol) > 0.002) {
+            p.Volume(vol);
+            lastVol = vol;
+        }
+        if (std::abs(bal - lastBal) > 0.01) {
+            p.AudioBalance(bal);
+            lastBal = bal;
+        }
+    } catch (...) {
+    }
+}
+
+// El .exe de una app segun lo elegido en la radio ("spotify", "youtube"...). Vacio si no se sabe.
+std::wstring ExeOfMatch(const std::wstring& match) {
+    std::wstring m = Lower(match);
+    if (m.find(L"spotify") != std::wstring::npos) return L"spotify";
+    if (m.find(L"youtube-music-desktop") != std::wstring::npos || m.find(L"ytmd") != std::wstring::npos)
+        return L"youtube-music-desktop-app";
+    for (const wchar_t* b : kBrowsers)
+        if (m == b) return b;
+    return L"";
+}
+
 // ------------------------------------------------------------------ reproduccion local
 
 class LocalPlayer {
@@ -1006,17 +1063,14 @@ public:
             failed_ = true;
             ended_ = true;
         });
-        lastVolume_ = -1;
+        mixVol_ = mixBal_ = -9;
         Load(0);
     }
 
     // Devuelve true si cambio el tema (para mostrar la tarjeta).
     bool Tick(bool want, int next, int prev) {
         if (!player_ || files_.empty()) return false;
-        if (int v = g_volume.load(); v != lastVolume_) {
-            lastVolume_ = v;
-            player_.Volume(v / 100.0);
-        }
+        ApplyMix(player_, mixVol_, mixBal_);
         size_t n = files_.size();
         bool changed = false;
         bool ended = ended_.exchange(false), failed = failed_.exchange(false);
@@ -1096,7 +1150,7 @@ private:
     std::atomic<bool> ended_{false};
     std::atomic<bool> failed_{false};
     bool playing_ = false;
-    int lastVolume_ = -1;
+    double mixVol_ = -9, mixBal_ = -9;
 };
 
 // ------------------------------------------------------------------ YouTube (yt-dlp)
@@ -1631,7 +1685,7 @@ public:
             failed_ = true;
             ended_ = true;
         });
-        lastVolume_ = -1;
+        mixVol_ = mixBal_ = -9;
         loaded_.clear();
         waitSince_ = 0;
         warned_.clear();
@@ -1682,10 +1736,7 @@ public:
             }
             return false;
         }
-        if (int v = g_volume.load(); v != lastVolume_) {
-            lastVolume_ = v;
-            player_.Volume(v / 100.0);
-        }
+        ApplyMix(player_, mixVol_, mixBal_);
         const size_t n = order_.size();
         const bool ended = ended_.exchange(false), failed = failed_.exchange(false);
         if (ended) {
@@ -1894,7 +1945,7 @@ private:
     std::atomic<bool> ended_{false};
     std::atomic<bool> failed_{false};
     bool playing_ = false;
-    int lastVolume_ = -1;
+    double mixVol_ = -9, mixBal_ = -9;
 };
 
 // ------------------------------------------------------------------ control de apps
@@ -2315,6 +2366,28 @@ void AudioThread() {
         int prev = g_prevRequests.exchange(0);
         Station& cur = stations[static_cast<size_t>(current)];
         g_curIsApp = cur.app;
+        // OwnWave 2: la app suena a traves de OwnWave (con distancia y lado) mientras su radio esta en uso.
+        // Despues de pausar queda asi un minuto, para no ir y volver de salida a cada rato.
+        {
+            static ULONGLONG appUntil = 0;
+            const ULONGLONG t = GetTickCount64();
+            if (cur.app && want) appUntil = t + 60000;
+            static std::wstring appExe;
+            static ULONGLONG appExeAt = 0;
+            std::wstring exe;
+            if (cur.app && g_captureApps && t < appUntil) {
+                if (t - appExeAt > 2000 || appExe.empty()) {  // se busca cada 2 s, no en cada vuelta
+                    appExeAt = t;
+                    std::wstring found = app.FoundExe();
+                    if (found.empty()) found = ExeOfMatch(app.Match());
+                    if (!found.empty()) appExe = found;
+                }
+                exe = appExe;
+            } else {
+                appExe.clear();
+            }
+            spatial::WantCapture(exe, g_sinkName);
+        }
         if (cur.app) {
             if (want && !openedPlaylist && !cur.playlist.empty()) {
                 OpenPlaylist(cur);
@@ -2873,7 +2946,7 @@ void BuildMenu(shvi::ui::Menu& menu, MenuState& m) {
 }
 
 // Version del mod: la misma que Program.Version del Setup (subirlas juntas).
-constexpr const char* kVersion = "1.2.0";
+constexpr const char* kVersion = "2.0.0";  // OwnWave 2 (pruebas)
 
 // "1.10.0" > "1.9.2"; lo que no es numero cuenta como 0.
 int CompareVersions(const std::string& a, const std::string& b) {
@@ -2920,14 +2993,14 @@ void ScriptMain(void*) {
     using namespace shvi::nativedb::all;
     namespace ui = shvi::ui;
     const shvi_api* a = shvi::api();
-    a->log("ownwave: iniciado");
+    OwLog(a, "ownwave: iniciado");
     static std::once_flag updateCheck;
     std::call_once(updateCheck, [] { std::thread(UpdateCheckThread).detach(); });
     if (!HasNatives()) {
-        a->log("ownwave: sin los natives necesarios en esta version del juego; no hace nada");
+        OwLog(a, "ownwave: sin los natives necesarios en esta version del juego; no hace nada");
         return;
     }
-    a->log(("ownwave: menu con " + KeyText(g_keys[kMenu])).c_str());
+    OwLog(a, ("ownwave: menu con " + KeyText(g_keys[kMenu])).c_str());
 
     MenuState m{};
     m.enabled = g_enabled;
@@ -2995,6 +3068,18 @@ void ScriptMain(void*) {
     uint64_t menuShowFrom = ~0ull;
     bool menuWasOpen = false;
     ULONGLONG menuOpenedAt = 0;
+    // OwnWave 2: auto con nuestra radio al bajarte (suena desde ahi), charlas y escenas (baja la musica).
+    const bool haveConversation = shvi::native_exists("_IS_ANY_CONVERSATION_PLAYING");
+    const bool haveCinematic = shvi::native_exists("IS_CINEMATIC_CAM_RENDERING");
+    const bool haveCamRot = shvi::native_exists("GET_FINAL_RENDERED_CAM_ROT");
+    OwLog(a, (std::string("ownwave2: charlas ") + (haveConversation ? "si" : "no") + ", escenas " + (haveCinematic ? "si" : "no") +
+            ", camara " + (haveCamRot ? "si" : "no")).c_str());
+    shvi_entity_ref carNow{}, parkedCar{};
+    bool hadCar = false, carOurs = false, parked = false, parkedRadioSeen = false, prevInVehicle = false;
+    float parkedDist = 1e9f, duck = 1.0f;
+    float mixL = 0, mixR = 0, mixM = 0;
+    ULONGLONG lastFrame = GetTickCount64();
+    std::string lastDuck;
     for (;;) {
         // --- menu (se rearma si cambio la lista de radios)
         if (uint64_t v = g_radiosVersion.load(); v != menuVersion) {
@@ -3068,13 +3153,13 @@ void ScriptMain(void*) {
             int station = GET_PLAYER_RADIO_STATION_INDEX();
             int count = haveCount ? GET_NUM_UNLOCKED_RADIO_STATIONS() : -1;
             if (inVehicle && station != lastStation) {
-                a->log(("ownwave: estacion de radio del juego = " + std::to_string(station) +
+                OwLog(a, ("ownwave: estacion de radio del juego = " + std::to_string(station) +
                         " (emisoras desbloqueadas: " + std::to_string(count) + ")").c_str());
                 lastStation = station;
             }
             if (inVehicle != lastInVehicle) {
                 enteredLogged = false;
-                a->log(inVehicle ? "ownwave: subiste a un vehiculo" : "ownwave: bajaste del vehiculo");
+                OwLog(a, inVehicle ? "ownwave: subiste a un vehiculo" : "ownwave: bajaste del vehiculo");
                 lastInVehicle = inVehicle;
             }
             // Emisora propia en la rueda: se agrega cuando el juego esta listo y lleva el nombre de la radio.
@@ -3091,7 +3176,7 @@ void ScriptMain(void*) {
             const bool useWheel = g_wheelStation && wheel::OnWheel();
             const bool oursCurrent = useWheel && wheel::IsCurrent();
             if (inVehicle && oursCurrent != lastOursCurrent) {
-                a->log((std::string("ownwave: ") + (oursCurrent ? "elegiste la emisora propia" : "dejaste la emisora propia") +
+                OwLog(a, (std::string("ownwave: ") + (oursCurrent ? "elegiste la emisora propia" : "dejaste la emisora propia") +
                         " (indice " + std::to_string(station) + ")").c_str());
                 lastOursCurrent = oursCurrent;
             }
@@ -3102,7 +3187,7 @@ void ScriptMain(void*) {
                 auto veh = GET_VEHICLE_PED_IS_USING(ped, false);
                 const bool on = shvi::nativedb::_UNNAMED::_0x2D6C7D8A73506B74(veh, false);
                 if (!enteredLogged) {
-                    a->log(on ? "ownwave: al subir, la radio del auto esta prendida" : "ownwave: al subir, la radio del auto esta apagada");
+                    OwLog(a, on ? "ownwave: al subir, la radio del auto esta prendida" : "ownwave: al subir, la radio del auto esta apagada");
                     enteredLogged = true;
                 }
                 // Hasta saber que el aviso funciona (verlo prendido y apagado alguna vez), se toma como prendida.
@@ -3113,7 +3198,7 @@ void ScriptMain(void*) {
                 }
                 radioOn = on || !(radioOnTrusted || radioOnSeen);
                 if (radioOn != lastRadioOn) {
-                    a->log(radioOn ? "ownwave: radio del auto prendida" : "ownwave: radio del auto apagada");
+                    OwLog(a, radioOn ? "ownwave: radio del auto prendida" : "ownwave: radio del auto apagada");
                     lastRadioOn = radioOn;
                 }
             }
@@ -3124,7 +3209,7 @@ void ScriptMain(void*) {
                 char b[160];
                 std::snprintf(b, sizeof b, "ownwave: volumenes del juego %d %d %d %d %d %d", sliders[0], sliders[1],
                               sliders[2], sliders[3], sliders[4], sliders[5]);
-                a->log(b);
+                OwLog(a, b);
             }
             // A pie (radio portatil, parlante del mundo o auriculares): la emisora elegida es la misma del
             // administrador de radio. Si al bajar del auto ya estaba la nuestra, se espera a que la vuelvas a elegir.
@@ -3134,7 +3219,7 @@ void ScriptMain(void*) {
                 if (!oursCurrent) footArmed = true;
                 footOurs = useWheel && footArmed && oursCurrent;
                 if (station != lastFootStation || footOurs != lastFootOurs) {
-                    a->log(("ownwave: a pie: estacion " + std::to_string(station) + (oursCurrent ? " (la nuestra)" : "") +
+                    OwLog(a, ("ownwave: a pie: estacion " + std::to_string(station) + (oursCurrent ? " (la nuestra)" : "") +
                             (footOurs ? " -> suena OwnWave" : "")).c_str());
                     lastFootStation = station;
                     lastFootOurs = footOurs;
@@ -3150,8 +3235,50 @@ void ScriptMain(void*) {
             case 1: onOurs = true; break;
             default: onOurs = station == g_fixedStation; break;
             }
-            g_wantPlay = (inVehicle && onOurs) || footOurs;
+            // OwnWave 2: si te bajas con nuestra radio sonando, sigue sonando desde el auto (mas bajo de lejos).
+            if (inVehicle) {
+                carNow = GET_VEHICLE_PED_IS_USING(ped, false);
+                hadCar = true;
+                carOurs = onOurs;
+                if (parked) OwLog(a, "ownwave2: volviste a un vehiculo");
+                parked = false;
+            } else if (prevInVehicle && hadCar && carOurs) {
+                parked = true;
+                parkedCar = carNow;
+                parkedRadioSeen = false;
+                carOurs = false;
+                OwLog(a, "ownwave2: te bajaste con la radio sonando: ahora suena desde el auto");
+            }
+            prevInVehicle = inVehicle;
+            if (parked) {
+                if (!DOES_ENTITY_EXIST(parkedCar)) {
+                    parked = false;
+                    OwLog(a, "ownwave2: el auto ya no esta");
+                } else if (haveRadioOn) {
+                    // Solo se le cree a "radio apagada" si alguna vez la vio prendida desde afuera.
+                    const bool on = shvi::nativedb::_UNNAMED::_0x2D6C7D8A73506B74(parkedCar, false);
+                    if (on && !parkedRadioSeen) OwLog(a, "ownwave2: la radio del auto sigue prendida");
+                    if (on) parkedRadioSeen = true;
+                    else if (parkedRadioSeen) {
+                        parked = false;
+                        OwLog(a, "ownwave2: se apago la radio del auto");
+                    }
+                }
+            }
+            // Las apps solo pueden sonar desde el auto si su sonido pasa por OwnWave.
+            const bool parkedOk = parked && (!g_curIsApp || spatial::Capturing());
+            const bool parkedNear = parkedOk && parkedDist < g_range + 10;
+            g_wantPlay = (inVehicle && onOurs) || footOurs || parkedNear;
             listening = inVehicle || footOurs;
+            // Charlas y escenas: baja la musica para que se entienda.
+            duck = 1.0f;
+            std::string why;
+            if (haveConversation && _IS_ANY_CONVERSATION_PLAYING(false)) duck = 0.48f, why = "charla";
+            if (haveCinematic && IS_CINEMATIC_CAM_RENDERING()) duck = std::min(duck, 0.35f), why = "escena";
+            if (why != lastDuck) {
+                OwLog(a, ("ownwave2: " + (why.empty() ? std::string("volumen normal") : "baja por " + why)).c_str());
+                lastDuck = why;
+            }
 
             std::vector<std::string> logs;
             std::string help;
@@ -3160,8 +3287,50 @@ void ScriptMain(void*) {
                 logs.swap(g_logQueue);
                 help.swap(g_helpText);
             }
-            for (auto& l : logs) a->log(l.c_str());
+            for (auto& l : logs) OwLog(a, l.c_str());
             if (!help.empty()) ShowHelp(help);
+        }
+
+        // --- OwnWave 2: volumen y lado segun donde estas (cada cuadro, suave)
+        {
+            float tl = 0, tr = 0, tm = 0, pl = 1, pr = 1, pm = 0;
+            if (!inVehicle && parked && !listening) {  // la distancia se mide siempre, para volver a sonar al acercarte
+                {
+                    auto ped = PLAYER_PED_ID();
+                    auto me = GET_ENTITY_COORDS(ped, true);
+                    auto car = GET_ENTITY_COORDS(parkedCar, true);
+                    float dx = car.x - me.x, dy = car.y - me.y, dz = car.z - me.z;
+                    parkedDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    float g = std::clamp(1.0f - parkedDist / g_range, 0.0f, 1.0f);
+                    g *= g;
+                    float pan = 0;
+                    float flat = std::sqrt(dx * dx + dy * dy);
+                    if (haveCamRot && flat > 0.5f) {
+                        auto rot = GET_FINAL_RENDERED_CAM_ROT(2);
+                        float h = rot.z * 3.14159265f / 180.0f;
+                        pan = std::clamp((dx * std::cos(h) + dy * std::sin(h)) / flat, -1.0f, 1.0f);  // + = a la derecha
+                        pan *= std::min(1.0f, flat / 3.0f);  // pegado al auto, centrado
+                    }
+                    pl = g * (pan > 0 ? 1.0f - 0.75f * pan : 1.0f);
+                    pr = g * (pan < 0 ? 1.0f + 0.75f * pan : 1.0f);
+                    pm = 0.85f;  // desde afuera: mas apagado
+                }
+            }
+            if (inVehicle || g_wantPlay) {
+                tl = pl;
+                tr = pr;
+                tm = pm;
+                tl *= duck;
+                tr *= duck;
+            }
+            const ULONGLONG t = GetTickCount64();
+            const float dt = std::min(0.2f, (t - lastFrame) / 1000.0f);
+            lastFrame = t;
+            const float k = 1.0f - std::exp(-dt / 0.09f);  // ~170 ms para llegar
+            mixL += (tl - mixL) * k;
+            mixR += (tr - mixR) * k;
+            mixM += (tm - mixM) * k;
+            spatial::SetMix(mixL, mixR, mixM);
         }
 
         // --- tarjeta: se muestra unos segundos cuando cambia la radio o el tema
@@ -3204,6 +3373,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
     if (g_wheelStation && !g_wheelLogo.empty()) logo::Start(g_wheelLogo, [](const std::string& s) { QueueLog(s); });
     if (int rc = a->keyboard_register(&OnKey, nullptr); rc != SHVI_OK) return rc;
     if (SHVI_API_HAS(a, present_register)) a->present_register(&card::OnPresent, nullptr);
+    spatial::Init(ModuleDir(), [](const std::string& s) { QueueLog(s); });
     std::thread(AudioThread).detach();
     return a->script_register(SHVI_THIS_MODULE, ScriptMain, nullptr);
 }
