@@ -14,7 +14,10 @@ using System.Text;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("OwnWave Setup")]
+[assembly: AssemblyDescription("Installer and configurator for OwnWave Custom Radio")]
+[assembly: AssemblyCompany("OwnWave")]
 [assembly: AssemblyProduct("OwnWave - Custom Radio for GTA VI")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 ShikoMT (GPL-3.0)")]
 [assembly: AssemblyVersion("2.0.0.0")]
 [assembly: AssemblyFileVersion("2.0.0.0")]
 
@@ -81,6 +84,21 @@ namespace OwnWave
                 s.CopyTo(ms);
                 return ms.ToArray();
             }
+        }
+    }
+
+    // Los binarios del mod y ScriptHook VI viven en la carpeta "archivos\" junto a OwnWave Setup.exe.
+    static class Payload
+    {
+        public static string Dir { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "archivos"); } }
+        public static string PathOf(string name) { return Path.Combine(Dir, name); }
+        public static byte[] Read(string name)
+        {
+            string p = PathOf(name);
+            if (!File.Exists(p))
+                throw new Exception(L.T("Falta el archivo 'archivos\\" + name + "' junto a OwnWave Setup.exe.\nExtraé todo el archivo .zip antes de abrir el instalador.",
+                    "Missing file 'archivos\\" + name + "' next to OwnWave Setup.exe.\nExtract the entire .zip archive before running the installer."));
+            return File.ReadAllBytes(p);
         }
     }
 
@@ -317,8 +335,12 @@ namespace OwnWave
             get
             {
                 if (!Installed) return false;
-                var ours = Res.Get("ow.asi");
-                try { return ours != null && File.ReadAllBytes(Asi).SequenceEqual(ours); } catch { return false; }
+                try
+                {
+                    string src = Payload.PathOf("ownwave.asi");
+                    return File.Exists(src) && File.ReadAllBytes(Asi).SequenceEqual(File.ReadAllBytes(src));
+                }
+                catch { return false; }
             }
         }
 
@@ -368,11 +390,14 @@ namespace OwnWave
             }
         }
 
-        static void WriteIfDifferent(string path, byte[] data)
+        static void CopyIfDifferent(string dst, string payloadName)
         {
-            if (data == null) throw new Exception(L.T("Falta un archivo dentro del instalador: ", "A file is missing inside the installer: ") + Path.GetFileName(path));
-            if (File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(data)) return;
-            File.WriteAllBytes(path, data);
+            string src = Payload.PathOf(payloadName);
+            if (!File.Exists(src))
+                throw new Exception(L.T("Falta el archivo 'archivos\\" + payloadName + "' junto a OwnWave Setup.exe.\nExtraé todo el archivo .zip antes de abrir el instalador.",
+                    "Missing file 'archivos\\" + payloadName + "' next to OwnWave Setup.exe.\nExtract the entire .zip archive before running the installer."));
+            if (File.Exists(dst) && File.ReadAllBytes(dst).SequenceEqual(File.ReadAllBytes(src))) return;
+            File.Copy(src, dst, true);
         }
 
         public static string RadiosOverride; // solo la prueba interna
@@ -407,7 +432,7 @@ namespace OwnWave
                     DescribeDll(loaderH) + L.T(" y ", " and ") + DescribeDll(loaderX) + L.T(".\nSacá o renombrá uno de los dos (o pasale a quien te ayuda el \"Copiar diagnóstico\").", ".\nRemove or rename one of them (or send \"Copy diagnostics\" to whoever helps you)."));
             if (hidFree)
             {
-                WriteIfDifferent(loaderH, Res.Get("ow.loaderh"));
+                CopyIfDifferent(loaderH, "hid.dll");
                 // si quedo un xinput1_4.dll viejo de ScriptHook VI, sacarlo para que no se cargue dos veces
                 if (IsShviLoader(loaderX))
                 {
@@ -420,27 +445,27 @@ namespace OwnWave
             else
             {
                 log.AppendLine(L.T("Ya hay otro mod en hid.dll: ScriptHook VI se instala como xinput1_4.dll.", "Another mod already uses hid.dll: ScriptHook VI is installed as xinput1_4.dll."));
-                WriteIfDifferent(loaderX, Res.Get("ow.loader"));
+                CopyIfDifferent(loaderX, "xinput1_4.dll");
                 log.AppendLine(L.T("Cargador de ScriptHook VI: xinput1_4.dll.", "ScriptHook VI loader: xinput1_4.dll."));
             }
             string core = Path.Combine(Shvi, "shvi_core.dll");
-            var ourCore = Res.Get("ow.core");
+            var ourCore = Payload.Read("shvi_core.dll");
             if (File.Exists(core) && !File.ReadAllBytes(core).SequenceEqual(ourCore))
             {
                 var r = MessageBox.Show(owner, L.T("Ya tenes otra version de ScriptHook VI.\n\nQueres reemplazarla por la que viene con OwnWave? (Recomendado: si.)", "You already have another version of ScriptHook VI.\n\nReplace it with the one included with OwnWave? (Recommended: yes.)"),
                     "OwnWave", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (r == DialogResult.Yes) { File.Copy(core, core + ".antes-de-ownwave", true); WriteIfDifferent(core, ourCore); }
+                if (r == DialogResult.Yes) { File.Copy(core, core + ".antes-de-ownwave", true); CopyIfDifferent(core, "shvi_core.dll"); }
             }
-            else WriteIfDifferent(core, ourCore);
+            else CopyIfDifferent(core, "shvi_core.dll");
             string natives = Path.Combine(Shvi, "natives", "1794606036.json");
-            if (!File.Exists(natives)) WriteIfDifferent(natives, Res.Get("ow.natives"));
+            if (!File.Exists(natives)) CopyIfDifferent(natives, "1794606036.json");
             log.AppendLine(L.T("ScriptHook VI listo.", "ScriptHook VI ready."));
 
             // El mod.
             bool wasInstalled = Installed;
-            WriteIfDifferent(Asi, Res.Get("ow.asi"));
+            CopyIfDifferent(Asi, "ownwave.asi");
             string salida = Path.Combine(Plugins, "ownwave_salida.exe");
-            WriteIfDifferent(salida, Res.Get("ow.salida"));
+            CopyIfDifferent(salida, "ownwave_salida.exe");
             log.AppendLine(wasInstalled ? L.T("OwnWave actualizado.", "OwnWave updated.") : L.T("OwnWave instalado.", "OwnWave installed."));
 
             // Versiones viejas o de prueba: sacarlas para que no suenen dos a la vez.
@@ -1270,13 +1295,13 @@ namespace OwnWave
                 updateBtn = UI.Button(content, "", 0, 0, 230, true, (s, e) => RunUpdate());
                 content.Resize += (s, e) => PlaceUpdateBtn();
             }
-            updateBtn.Text = L.T("Actualizar a v", "Update to v") + rel.Version;
+            updateBtn.Text = L.T("Descargar v", "Download v") + rel.Version;
             PlaceUpdateBtn();
             string notes = rel.Notes.Trim();
             if (notes.Length > 600) notes = notes.Substring(0, 600) + "...";
             var r = MessageBox.Show(this, L.T("Hay una versión nueva de OwnWave: v", "A new version of OwnWave is available: v") + rel.Version +
                 L.T(" (tenés la v", " (you have v") + Program.Version + ").\n\n" + (notes.Length > 0 ? notes + "\n\n" : "") +
-                L.T("¿Actualizar ahora? Se baja de GitHub y el mod del juego se actualiza solo.", "Update now? It downloads from GitHub and the game's mod updates by itself."),
+                L.T("¿Querés abrir la página de GitHub para descargarla?", "Open the GitHub release page to download it?"),
                 "OwnWave", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (r == DialogResult.Yes) RunUpdate();
         }
@@ -1291,23 +1316,7 @@ namespace OwnWave
 
         void RunUpdate()
         {
-            if (update == null) return;
-            if (Install.GameRunning() != null && !CheckGameClosed()) return;
-            Cursor = Cursors.WaitCursor;
-            Status(L.T("Bajando la versión nueva...", "Downloading the new version..."), true);
-            var rel = update;
-            new System.Threading.Thread(() =>
-            {
-                string err;
-                bool ok = Updater.DownloadAndRun(rel, out err);
-                BeginInvoke(new Action(() =>
-                {
-                    Cursor = Cursors.Default;
-                    if (ok) { Close(); return; }
-                    var r = MessageBox.Show(this, L.T("No se pudo bajar la actualización (", "The update couldn't be downloaded (") + err + L.T(").\n\n¿Abrir la página para bajarla a mano?", ").\n\nOpen the page to download it manually?"), "OwnWave", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                    if (r == DialogResult.Yes && !string.IsNullOrEmpty(rel.Page)) Process.Start(rel.Page);
-                }));
-            }) { IsBackground = true }.Start();
+            if (update != null) Updater.OpenPage(update);
         }
 
         void Status(string s, bool good)
@@ -1951,9 +1960,7 @@ namespace OwnWave
             // Prueba interna: OwnWave Setup.exe --test <carpeta falsa con vodka.exe> <carpeta para resultados>
             if (a.Length >= 3 && a[1] == "--loadertest") { LoaderTest(a[2]); return; }
 #endif
-            // Actualizacion: el instalador nuevo (bajado a temp) reemplaza al viejo y lo vuelve a abrir.
-            if (a.Length >= 4 && a[1] == "--update-from") { int pid; int.TryParse(a[3], out pid); if (Updater.FinishUpdate(a[2], pid)) return; }
-            if (a.Length >= 2 && a[1] == "--updated") JustUpdated = true;
+            // Actualizacion: ya no se sobrescribe a si mismo (evita falsos positivos de antivirus).
 #if OWTEST
             if (a.Length >= 4 && a[1] == "--diag") { File.WriteAllText(a[3], new Install { Dir = a[2] }.DiagnosticText(), Encoding.UTF8); return; }  // prueba interna
             if (a.Length >= 4 && a[1] == "--test") { TestGame = a[2]; L.En = a.Length >= 5 && a[4] == "en"; Install.RadiosOverride = Path.Combine(a[3], "radios"); SelfTest(a[2], a[3]); return; }
@@ -1985,8 +1992,8 @@ namespace OwnWave
                 Directory.CreateDirectory(d);
                 File.WriteAllText(Path.Combine(d, "vodka.exe"), "x");
                 if (c == "con_vise" || c == "ambos_ocupados") File.WriteAllText(Path.Combine(d, "xinput1_4.dll"), "VISE loader vise_core.dll");
-                if (c == "shvi_version") File.WriteAllBytes(Path.Combine(d, "version.dll"), Res.Get("ow.loader"));
-                if (c == "shvi_xinput") File.WriteAllBytes(Path.Combine(d, "xinput1_4.dll"), Res.Get("ow.loader"));
+                if (c == "shvi_version") File.Copy(Payload.PathOf("xinput1_4.dll"), Path.Combine(d, "version.dll"), true);
+                if (c == "shvi_xinput") File.Copy(Payload.PathOf("xinput1_4.dll"), Path.Combine(d, "xinput1_4.dll"), true);
                 if (c == "con_otro_hid" || c == "ambos_ocupados") File.WriteAllText(Path.Combine(d, "hid.dll"), "Otro mod hid");
                 var inst = new Install { Dir = d };
                 Func<string> state = () => "hid=" + Kind(Path.Combine(d, "hid.dll")) + " xinput1_4=" + Kind(Path.Combine(d, "xinput1_4.dll")) + " version=" + Kind(Path.Combine(d, "version.dll"));

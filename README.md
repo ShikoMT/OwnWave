@@ -22,7 +22,7 @@
 - 🟢 **Spotify y *"App de música"***: funciona directo, y si instalás [VB-Cable](https://vb-audio.com/Cable/) (gratis) también suena con efecto espacial desde el auto y la radio portátil.
 - 🎛️ **Todo desde el pad numérico**: cambiar de radio y de tema, pausa, volumen, aleatorio y repetir.
 - 🪟 **Menú dentro del juego** y una tarjeta con el tema que está sonando.
-- 🧰 **Instalador con todo incluido**: trae ScriptHook VI (`hid.dll`, sin chocar con VISE, OptiScaler ni MFG Unlocker) y se actualiza solo.
+- 🧰 **Instalador con todo incluido**: trae ScriptHook VI (`hid.dll`, sin chocar con VISE, OptiScaler ni MFG Unlocker) y avisa cuando sale una versión nueva.
 
 <p align="center">
   <img src="docs/img/menu_juego.png" alt="Menú dentro del juego" width="360">
@@ -32,12 +32,12 @@
 
 ## 📥 Instalación
 
-1. Bajá **`OwnWave Setup.exe`** de la [última versión](../../releases/latest).
-2. Abrilo con el juego **cerrado**, elegí la carpeta del juego (o tocá **Detectar**) y tocá **Instalar**.
+1. Bajá **`OwnWave-2.0.0.zip`** de la [última versión](../../releases/latest) y **descomprimilo completo** (dejando la carpeta `archivos` junto a `OwnWave Setup.exe`).
+2. Abrí **`OwnWave Setup.exe`** con el juego **cerrado**, elegí la carpeta del juego (o tocá **Detectar**) y tocá **Instalar**.
 3. En **Mis radios** armá tus emisoras y tocá **Guardar cambios**.
 4. Abrí el juego, prendé **Bloq Num** y apretá **Num /** para abrir el menú.
 
-Cuando sale una versión nueva, el Setup te avisa al abrirlo y se actualiza con un clic.
+Cuando sale una versión nueva, el Setup te avisa al abrirlo y te lleva directo a la página de descarga.
 
 > **Sonido a distancia con Spotify (opcional):** la música local y las playlists de YouTube Music ya suenan desde el auto y la radio portátil sin instalar nada extra. Si querés ese mismo efecto de distancia también para **Spotify**, instalá [VB-Cable](https://vb-audio.com/Cable/) (gratis) — el Setup lo detecta automáticamente en **Opciones → Sonido en el juego** (y si no lo tenés, te muestra el botón para descargarlo).
 
@@ -79,12 +79,12 @@ Algunos antivirus que trabajan "por parecido" pueden marcar el instalador. Pasa 
 
 **OwnWave** adds your own station to the GTA VI radio wheel: music from your PC, or your Spotify / YouTube Music playlists.
 
-1. Download **`OwnWave Setup.exe`** from the [latest release](../../releases/latest).
-2. With the game **closed**, choose the game folder (or click **Detect**) and click **Install**.
+1. Download **`OwnWave-2.0.0.zip`** from the [latest release](../../releases/latest) and **extract the whole zip** (keep the `archivos` folder next to `OwnWave Setup.exe`).
+2. With the game **closed**, run **`OwnWave Setup.exe`**, choose the game folder (or click **Detect**) and click **Install**.
 3. Set up your stations in **My radios** and click **Save changes**.
 4. In game, turn on **Num Lock** and press **Num /** to open the menu.
 
-The Setup can be switched to English in **Options** and updates itself when a new version is out.
+The Setup can be switched to English in **Options** and notifies you when a new version is out.
 
 <p align="center"><img src="docs/img/keys_en.png" alt="Numpad keys" width="100%"></p>
 </details>
