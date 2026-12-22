@@ -90,6 +90,8 @@ One program to install the mod, set up your radios and change every option.
 
 > **Did you have the ScriptHook VI version?** The installer moves your settings over and removes the old one. It doesn't touch ScriptHook VI or your other mods.
 
+> **Do I need ScriptHook VI?** No, you only need VISE to play.
+
 > **Where does it install?** In the `plugins` folder, next to the `vodka.exe` that runs the game.
 
 ---
@@ -126,6 +128,8 @@ OwnWave is free. If you like it, you can buy me a coffee on **[Ko-fi](https://ko
 
 <details>
 <summary><b>Build from source</b></summary>
+
+> This is for developers only. **You don't need ScriptHook VI to play, just VISE.**
 
 - `radio_custom/`: the mod (C++, a VISE `.asi` plugin).
 - `setup/`: the installer (C#, .NET Framework 4).
