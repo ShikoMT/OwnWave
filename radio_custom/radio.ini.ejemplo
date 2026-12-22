@@ -1,0 +1,19 @@
+; Copia este archivo dentro de una subcarpeta de "Radio Custom" con el nombre radio.ini.
+; Todo es opcional. Sin radio.ini, la carpeta es una radio de musica local con el nombre de la carpeta.
+
+[radio]
+; Nombre que se ve en el juego.
+nombre = Mi Radio
+
+; local = los temas de esta carpeta. youtube = playlist de YouTube. app = playlist de Spotify.
+tipo = local
+
+; Enlace de la playlist (Compartir > Copiar enlace), para youtube y app.
+; Si la carpeta no tiene logo, el mod baja la caratula de la playlist y la guarda como logo.jpg.
+playlist =
+
+; Caratula: poner logo.png o logo.jpg (cuadrada queda mejor) en esta carpeta.
+; tema  = el logo solo al elegir la radio; despues cada tema con su tapa (sin tapa: la portada).
+; radio = siempre el logo de la radio.
+caratula = tema
+; Spotify / YouTube Music tambien mandan la tapa de cada tema.
