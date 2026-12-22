@@ -9,10 +9,10 @@
 [![Descargar](https://img.shields.io/github/v/release/ShikoMT/OwnWave?label=Descargar&color=EC2F86&style=for-the-badge)](../../releases/latest)
 [![Mod VISE](https://img.shields.io/badge/Mod%20GTA%20VI-VISE-A78BFA?style=for-the-badge)](https://github.com/letilav0/VISE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-7D44E0?style=for-the-badge)](#instalación)
-[![Idiomas](https://img.shields.io/badge/Español-English-4F4FE0?style=for-the-badge)](#english)
+[![English](https://img.shields.io/badge/Read%20in-English-4F4FE0?style=for-the-badge)](README.en.md)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Apoyá%20el%20proyecto-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/O4E22CKP3T)
 
-[🚀 Descargar](../../releases/latest) · [📻 Instalación](#instalación) · [🎛️ Controles](#controles) · [🛟 Ayuda](#si-no-aparece) · [🌎 English](#english)
+[🚀 Descargar](../../releases/latest) · [📻 Instalación](#instalación) · [🎛️ Controles](#controles) · [🛟 Ayuda](#si-no-aparece) · [🌎 English](README.en.md)
 
 </div>
 
@@ -118,31 +118,6 @@ Con **Bloq Num** prendido. Se cambian en el instalador o en el menú del juego.
 
 ---
 
-## English
-
-**OwnWave** adds your own station to the GTA VI radio wheel: music from your PC, plus YouTube and Spotify playlists.
-
-| Feature | Details |
-| :--- | :--- |
-| 🔊 **Even volume** | Each song is measured and matched to the game's own radios. |
-| 🚗 **Acts like a game radio** | Keeps playing from the parked car, fades with distance, gets quieter during dialogue and cutscenes, and goes silent when paused or on the map. |
-| 📱 **Portable radios** | It plays on the in-game devices too. |
-| 🪟 **On-screen card and menu** | With each song's cover, in glass or Spotify style. |
-
-1. Install **[VISE](https://github.com/letilav0/VISE)**, the mod loader. On vodka it's under **Mods → VISE**.
-2. Download **`OwnWave-1.0.0.zip`** from the [latest release](../../releases/latest) and **extract the whole zip**. Keep the `archivos` folder next to `OwnWave Setup.exe`.
-3. With the game **closed**, run **`OwnWave Setup.exe`**, click **Detect**, then **Install**.
-4. Set up your stations in **My radios** and click **Save changes**.
-5. In game, get in a car and pick **OwnWave** on the radio wheel. With **Num Lock** on, **Num /** opens the menu.
-
-You can switch the language in **Options**. Spotify playlists play through the Spotify app; YouTube playlists must be public or unlisted.
-
-<p align="center">
-  <img src="docs/img/keys_en.png" alt="Numpad keys" width="100%" />
-</p>
-
----
-
 ## ☕ Apoyá el proyecto
 
 OwnWave es gratis. Si te gusta, podés invitarme un café en **[Ko-fi](https://ko-fi.com/O4E22CKP3T)**. ¡Gracias!
@@ -150,7 +125,7 @@ OwnWave es gratis. Si te gusta, podés invitarme un café en **[Ko-fi](https://k
 ---
 
 <details>
-<summary><b>Compilar desde el código / Build from source</b></summary>
+<summary><b>Compilar desde el código</b></summary>
 
 - `radio_custom/`: el mod (C++, plugin `.asi` de VISE).
 - `setup/`: el instalador (C#, .NET Framework 4).

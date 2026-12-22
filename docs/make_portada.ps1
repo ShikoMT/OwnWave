@@ -8,7 +8,7 @@ function Num($v) { ([math]::Round($v, 1)).ToString($inv) }
 function Sec($v) { ([math]::Round($v / $intro, 4)).ToString($inv) }
 
 # --- ondas: un seno que viaja, con las puntas quietas
-$x0 = 70.0; $len = 520.0; $midY = 205.0; $pts = 16; $frames = 24
+$x0 = 66.0; $len = 492.0; $midY = 207.0; $pts = 16; $frames = 24
 function WavePath($phase, $amp, $cycles, $dy, $inset) {
     $a = $x0 + $inset; $l = $len - 2 * $inset
     $f = { param($t) $env = [math]::Pow([math]::Max(0.0, [double][math]::Sin([math]::PI * $t)), 0.7); $midY + $dy - $amp * $env * [math]::Cos(2 * [math]::PI * $cycles * ($t - 0.5) - $phase) }
@@ -41,6 +41,7 @@ function Glyphs($text, $family, $style, $size, $x, $y, $track) {
         $p.AddString([string]$c, $fam, [int]$style, $size, (New-Object Drawing.PointF $x, $y), $fmt)
         $d = ''
         if ($p.PointCount -gt 0) {
+            $bb = $p.GetBounds(); $script:box = if ($script:box) { [Drawing.RectangleF]::Union($script:box, $bb) } else { $bb }
             $pp = $p.PathPoints; $pt = $p.PathTypes
             for ($i = 0; $i -lt $pp.Length; $i++) {
                 $k = $pt[$i] -band 7
@@ -54,6 +55,8 @@ function Glyphs($text, $family, $style, $size, $x, $y, $track) {
         $x += $g.MeasureString([string]$c, $font, [Drawing.PointF]::Empty, $fmt).Width + $track
     }
 }
+function Box($text, $family, $style, $size, $track) { $script:box = $null; [void](Glyphs $text $family $style $size 0 0 $track); $script:box }
+
 # aparece entre los segundos a y b (y queda)
 function FadeIn($a, $b) { "<animate attributeName=`"opacity`" dur=`"${intro}s`" fill=`"freeze`" values=`"0;0;1;1`" keyTimes=`"0;$(Sec $a);$(Sec $b);1`"/>" }
 $ease = '0 0 1 1;.2 .7 .2 1;0 0 1 1'
@@ -85,15 +88,21 @@ foreach ($gl in @(@(74, '.05'), @(58, '.07'), @(42, '.1'))) { Out (Wave "stroke-
 Out (Wave 'stroke-width="25"' 88 1.5 0 0 0 14)
 Out (Wave 'stroke="url(#s)" stroke-width="7.5"' 82 1.5 0 9 0 14)
 Out '</g></g>'
-# nombre, letra por letra
+# Nombre (letra por letra) y subtitulo: mismo ancho, centrados entre si, y el bloque centrado con la onda.
+$bold = [Drawing.FontStyle]::Bold; $reg = [Drawing.FontStyle]::Regular
+$subText = 'CUSTOM RADIO FOR GTA VI'; $gap = 26
+$n = Box 'OwnWave' 'Segoe UI' $bold 112 -1
+$s0 = Box $subText 'Segoe UI Semibold' $reg 25 0
+$track = ($n.Width - 6 - $s0.Width) / ($subText.Length - 1)
+$s1 = Box $subText 'Segoe UI Semibold' $reg 25 $track
+$left = $W - $x0 + 12 - $n.Width   # el mismo margen a los dos lados
+$top = $midY - ($n.Height + $gap + $s1.Height) / 2
 $t = 2.7
 Out '<g fill="#fff">'
-foreach ($d in (Glyphs 'OwnWave' 'Segoe UI' ([Drawing.FontStyle]::Bold) 112 640 92 -1)) { Out "<g opacity=`"1`">$(FadeIn $t ($t + 0.45))<path d=`"$d`">$(Rise $t ($t + 0.6) '0 26')</path></g>"; $t += 0.09 }
+foreach ($d in (Glyphs 'OwnWave' 'Segoe UI' $bold 112 ($left - $n.X) ($top - $n.Y) -1)) { Out "<g opacity=`"1`">$(FadeIn $t ($t + 0.45))<path d=`"$d`">$(Rise $t ($t + 0.6) '0 26')</path></g>"; $t += 0.09 }
 Out '</g>'
-$sub = (Glyphs 'CUSTOM RADIO FOR GTA VI' 'Segoe UI Semibold' ([Drawing.FontStyle]::Regular) 25 648 232 7.2) -join ''
-Out "<g fill=`"#c3aee6`">$(FadeIn 3.6 4.2)<path d=`"$sub`"/></g>"
-$tag = (Glyphs ('Tu m' + [char]0xFA + 'sica donde quieras') 'Segoe UI Light' ([Drawing.FontStyle]::Regular) 32 648 276 0.3) -join ''
-Out "<g fill=`"#e9e6f6`">$(FadeIn 4.0 4.7)<path d=`"$tag`"/></g>"
+$sub = (Glyphs $subText 'Segoe UI Semibold' $reg 25 ($left + ($n.Width - $s1.Width) / 2 - $s1.X) ($top + $n.Height + $gap - $s1.Y) $track) -join ''
+Out "<g fill=`"#c3aee6`">$(FadeIn 3.6 4.3)<path d=`"$sub`"/></g>"
 Out "<rect x=`"0`" y=`"$($H-5)`" width=`"$W`" height=`"5`" fill=`"url(#l)`"><animate attributeName=`"width`" dur=`"${intro}s`" fill=`"freeze`" calcMode=`"spline`" keySplines=`"0 0 1 1;.4 0 .2 1`" values=`"0;0;$W`" keyTimes=`"0;$(Sec 2.6);1`"/></rect>"
 Out '</svg>'
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'img\portada.svg'), $sb.ToString(), (New-Object Text.UTF8Encoding $false))
